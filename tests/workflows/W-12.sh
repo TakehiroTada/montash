@@ -128,6 +128,32 @@ assert_exit 2 "区間名の重複は使い方の誤り"
 out=$(montash -C "$long" render split --range "a=0..1" --range "b=1..2" -o "$long/out/same.mp4" --dry-run --json)
 assert_exit 2 "{name} の無いファイル名には書けない（全区間が同じファイルになる）"
 
+section "W-12 step 5: 既定の loudnorm を出力で明示し、1 回だけ外す（#79）"
+out=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/norm.mp4" --preset web-preview \
+  --resolution 160x90 --preset-speed ultrafast --verify fast --progress none --json)
+assert_exit 0 "render exits 0"
+assert_json "$out" '.result.normalize' 'applied' "既定では正規化を掛けたと返す"
+assert_json "$out" '.result.loudnorm.passes' '2' "2 パスの loudnorm"
+human=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/norm.mp4" --preset web-preview \
+  --resolution 160x90 --preset-speed ultrafast --verify fast --progress none --overwrite 2>&1)
+case "$human" in
+  *"audio: loudnorm I=-14 TP=-1 LRA=11"*) pass "人間向けの出力にも loudnorm の設定が出る" ;;
+  *) fail "人間向けの出力に loudnorm が無い" "$human" ;;
+esac
+out=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/raw.mp4" --preset web-preview \
+  --resolution 160x90 --preset-speed ultrafast --verify fast --progress none --no-normalize --json)
+assert_exit 0 "render --no-normalize exits 0"
+assert_json "$out" '.result.normalize' 'skipped' "この 1 回だけ正規化しない"
+assert_json "$out" '.result.loudnorm' 'null' "loudnorm は掛からない"
+case "$out" in
+  *W_NORMALIZE_SKIPPED*) fail "--no-normalize で W_NORMALIZE_SKIPPED を出さない" ;;
+  *) pass "--no-normalize で W_NORMALIZE_SKIPPED を出さない" ;;
+esac
+enabled=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).audio.normalize.enabled)' "$long/project.json")
+if [ "$enabled" = "true" ]; then pass "project.json の設定は変わらない"; else fail "project.json の normalize が変わった" "$enabled"; fi
+out=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/raw-plan.mp4" --no-normalize --dry-run --json)
+assert_json "$out" '.result.normalize' 'skipped' "dry-run でも分かる"
+
 section "W-12 失敗系"
 out=$(montash -C "$proj" render --preset nope -o "$proj/out/x.mp4" --dry-run --json)
 assert_exit 1 "未知のプリセットは失敗する"

@@ -85,6 +85,8 @@ export interface RenderOptions {
   range?: RenderRange;
   /** 2 パス目のログ接頭辞（既定は出力パス） */
   passLogPrefix?: string;
+  /** `--no-normalize` で正規化を外した（W_NORMALIZE_SKIPPED を出さない。#79） */
+  skipNormalize?: boolean;
 }
 
 export interface RenderPlan {
@@ -276,7 +278,7 @@ export async function buildRenderPlan(
   const total = timelineDurationF(project);
   const durationF = graph.totalFrames;
   warnings.push(...built.warnings, ...text.warnings);
-  if (project.audio.normalize.enabled && wantAudio && !opts.audio?.loudnorm)
+  if (project.audio.normalize.enabled && wantAudio && !opts.audio?.loudnorm && !opts.skipNormalize)
     warnings.push(
       warning(
         "W_NORMALIZE_SKIPPED",
