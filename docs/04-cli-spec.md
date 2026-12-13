@@ -262,13 +262,14 @@ yargs の `--help` と違い、次の 3 点を出す。
 
 ```
 montash init <dir> [--name <str>] [--fps 30] [--resolution 1920x1080] [--sample-rate 48000] [--channels 2]
-                 [--template <name>] [--force]
+                 [--template <name> | --match <video>] [--force]
 ```
 
 - `<dir>` を作成（`.` でカレント）し `project.json`、`.montash/`、`.gitignore`（`.montash/cache` 等を除外）を生成。
 - 既定トラック: `V1`（video）、`A1`（audio）。
 - **fps と解像度はプロジェクトの基準単位**（05 章 §2）。fps は `24 | 25 | 30 | 50 | 60 | 23.976 | 29.97 | 59.94` のプリセット、または `30000/1001` の分数を受理し、有理数 `{num, den}` で保存する。解像度は偶数 px（`1920x1080`, `1080x1920`, `3840x2160` ...）。
 - 省略時の既定は `--fps 30 --resolution 1920x1080 --sample-rate 48000 --channels 2`。`--template <name>` で `youtube-1080p30 | youtube-4k30 | reel-1080x1920-30 | cinema-24 | broadcast-2997` 等を選べる。
+- `--match <video>`: 素材を ffprobe して、その fps（`60000/1001` などの有理数のまま）と解像度をプロジェクトの基準にする（#82）。表示回転 90 / 270 度は縦横を入れ替え、奇数の辺は 1 px 大きい偶数に切り上げる（`W_RESOLUTION_ROUNDED`）。`--fps` / `--resolution` を明示すればそちらが優先。`--template` とは併用できない（`E_USAGE`）。映像でないファイルは `E_USAGE`。
 
 ### `montash project show [--json]` — W-01
 
@@ -322,10 +323,11 @@ montash import <path...> [--id <id>] [--proxy] [--thumbs] [--waveform] [--copy] 
 - `--copy` でプロジェクト内 `assets/` にコピー（既定は絶対パス参照）。
 - 複数指定時は 1 件失敗しても続行し、結果に `failed: [...]` を含める（終了コードは 4）。
 - ID は拡張子を除いたファイル名の slug（`clip_a`）。衝突時は `_2`, `_3`。
+- 映像素材の fps がプロジェクトと違うと `W_FPS_MISMATCH`（`detail: { asset, asset_fps, project_fps }`）。レンダー時の `fps=` でフレームが重複・間引きされるため（#82）。
 
 ### `montash assets list [--type video|audio|image|subtitle|text] [--tag <t>] [--unused] [--missing] [--search <str>] [--json]` — W-02, W-17
 
-ID、種別、ラベル、タグ、パス、尺、解像度、fps、音声 ch、プロキシ状態、使用クリップ数（`usage`）。
+ID、種別、ラベル、タグ、パス、尺、解像度、fps、音声 ch、プロキシ状態、使用クリップ数（`usage`）。映像素材には `fps_mismatch`（プロジェクトと fps が違えば true。人間向けの表示は `fps:60≠project 29.97`。#82）。
 
 ### `montash assets show <id> [--json]` — W-02, W-17
 

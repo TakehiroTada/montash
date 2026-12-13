@@ -1,7 +1,7 @@
 /**
  * アセットとタイムラインの派生情報（保存しない値を tracks から算出する。docs/05 §5「usage は保存しない」）。
  */
-import { clipEndF, clipKind, type Project, type TrackClip } from "./schema.ts";
+import { type Asset, clipEndF, clipKind, type Fps, type Project, type TrackClip } from "./schema.ts";
 
 export interface AssetUsageEntry {
   id: string;
@@ -57,4 +57,15 @@ export function timelineDurationF(project: Project): number {
 /** クリップ総数（全トラック） */
 export function clipCount(project: Project): number {
   return project.tracks.reduce((n, t) => n + t.clips.length, 0);
+}
+
+/**
+ * 映像素材の fps がプロジェクトと違えば素材の fps を返す（#82）。映像以外・fps 不明は null。
+ * fps が違うと、レンダー時の `fps=` でフレームが重複・間引きされる。
+ */
+export function assetFpsMismatch(asset: Asset, fps: Fps): Fps | null {
+  if (asset.type !== "video") return null;
+  const v = asset.video?.fps;
+  if (!v || (v.num === fps.num && v.den === fps.den)) return null;
+  return { num: v.num, den: v.den };
 }
