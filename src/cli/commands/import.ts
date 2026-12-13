@@ -1,8 +1,9 @@
 import { constants } from "node:fs";
 import { copyFile, mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { basename, extname, join, resolve } from "node:path";
+import { assetFpsMismatch } from "../../core/assets.ts";
 import { assertIdAvailable, existingIds, slugAssetId } from "../../core/ids.ts";
-import { atomicWrite } from "../../core/project.ts";
+import { atomicWrite, fpsLabel } from "../../core/project.ts";
 import { type Asset, AssetSchema } from "../../core/schema.ts";
 import { locateBinaries } from "../../ffmpeg/locate.ts";
 import { durationFrames, probeFile } from "../../ffmpeg/probe.ts";
@@ -154,7 +155,25 @@ export const importAssets = defineCommand({
         result: { imported, failed },
         summary: `import ${imported.length} assets`,
         changed: imported.length > 0,
-        warnings: failed.map((f) => warning("W_IMPORT_FAILED", `${f.path}: ${f.error.message}`)),
+        warnings: [
+          ...failed.map((f) => warning("W_IMPORT_FAILED", `${f.path}: ${f.error.message}`)),
+          // 素材の fps がプロジェクトと違うと、レンダー時にフレームが重複・間引きされる（#82）
+          ...imported.flatMap((a) => {
+            const fps = assetFpsMismatch(a, project.settings.fps);
+            if (!fps) return [];
+            const p = project.settings.fps;
+            return [
+              warning(
+                "W_FPS_MISMATCH",
+                `${a.id} is ${fpsLabel(fps)} fps (${fps.num}/${fps.den}); the project is ${fpsLabel(p)} fps (${p.num}/${p.den}), so frames are duplicated or dropped at render time`,
+                {
+                  hint: "If this is the main footage, create the project from it: `montash init <dir> --match <file>`.",
+                  detail: { asset: a.id, asset_fps: fps, project_fps: p },
+                },
+              ),
+            ];
+          }),
+        ],
         human: `${ctx.globals.dryRun ? "would import" : "imported"} ${imported.length} assets${failed.length ? `; ${failed.length} failed` : ""}\n${imported.map((a) => `  ${a.id}  ${a.type}  ${a.path}`).join("\n")}`,
       };
     });

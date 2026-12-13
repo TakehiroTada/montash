@@ -2,9 +2,9 @@ import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
 import { mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative as relativePath, resolve } from "node:path";
-import { assetUsage } from "../../core/assets.ts";
+import { assetFpsMismatch, assetUsage } from "../../core/assets.ts";
 import { assertIdAvailable } from "../../core/ids.ts";
-import { atomicWrite, loadProject, projectPaths } from "../../core/project.ts";
+import { atomicWrite, fpsLabel, loadProject, projectPaths } from "../../core/project.ts";
 import { type Asset, AssetSchema, type Fps, type Project } from "../../core/schema.ts";
 import { resolveAssetPath } from "../../core/validate.ts";
 import { locateBinaries } from "../../ffmpeg/locate.ts";
@@ -30,6 +30,8 @@ async function describeAsset(dir: string, project: Project, asset: Asset) {
     missing: !existsSync(resolveAssetPath(dir, asset.path)),
     usage: assetUsage(project, asset.id),
     proxy: proxyEligible(asset) ? await proxyState(dir, asset, project) : null,
+    // 映像素材の fps がプロジェクトと違う（#82）
+    ...(asset.type === "video" ? { fps_mismatch: assetFpsMismatch(asset, project.settings.fps) !== null } : {}),
   };
 }
 
@@ -39,6 +41,12 @@ async function describeAsset(dir: string, project: Project, asset: Asset) {
  */
 export function searchKey(text: string): string {
   return text.normalize("NFC").toLowerCase();
+}
+
+/** `assets list` の人間向け表示: fps がプロジェクトと違う映像素材に印を付ける（#82） */
+function fpsNote(asset: Asset, project: Project): string {
+  const fps = assetFpsMismatch(asset, project.settings.fps);
+  return fps ? `  fps:${fpsLabel(fps)}≠project ${fpsLabel(project.settings.fps)}` : "";
 }
 
 export const assetsList = defineCommand({
@@ -75,7 +83,7 @@ export const assetsList = defineCommand({
         assets
           .map(
             (a) =>
-              `${a.id}  ${a.type}  ${a.duration_f ?? "-"} frames  proxy:${a.proxy ?? "n/a"}  clips:${a.usage.clips.length}  ${a.path}`,
+              `${a.id}  ${a.type}  ${a.duration_f ?? "-"} frames  proxy:${a.proxy ?? "n/a"}  clips:${a.usage.clips.length}  ${a.path}${fpsNote(a, project)}`,
           )
           .join("\n") || "no assets",
     };
