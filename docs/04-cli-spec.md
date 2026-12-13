@@ -329,6 +329,15 @@ montash import <path...> [--id <id>] [--proxy] [--thumbs] [--waveform] [--copy] 
 
 ID、種別、ラベル、タグ、パス、尺、解像度、fps、音声 ch、プロキシ状態、使用クリップ数（`usage`）。映像素材には `fps_mismatch`（プロジェクトと fps が違えば true。人間向けの表示は `fps:60≠project 29.97`。#82）。
 
+### `montash assets sheet <id> -o <image> [--every 60] [--from <t>] [--to <t>] [--cols 6] [--width 320] [--no-label] [--no-proxy] [--jobs 4] [--overwrite] [--json]` — W-23
+
+映像素材のコンタクトシート（#81）。`--from`〜`--to` を `--every` 秒ごとに 1 コマずつ抜き（入力シーク）、`tile` で 1 枚の画像にする。長尺の録画からカット点を探すとき、`--every 60` で全体を見てから、怪しいところを `--from/--to --every 5` で見直す。タイムラインには触れない（`mutates: false`）。
+
+- 結果の `tiles[]` に各コマの `index` / `row` / `col` / `time_s` / `label`（`H:MM:SS`、間隔が 1 秒未満なら小数付き）。画像を読む側がコマを数え間違えないため。
+- 時刻は素材の時間軸（映像の先頭が 0。`clip add --in` と同じ）。
+- 時刻の焼き込みは `drawtext` が使える ffmpeg だけ。使えなければ焼かずに `W_SHEET_UNLABELED`（時刻は `tiles[]` で読める）。
+- プロキシ（`proxy build`）が ready ならそれを読む（速い）。無ければ元の素材を読み `W_SHEET_SOURCE`。4.5 時間・1080p60 の元素材で `--every 60`（269 コマ）が約 20 秒。
+
 ### `montash assets show <id> [--json]` — W-02, W-17
 
 要約メタデータ、`--probe` で生 JSON（`.montash/cache/<id>/probe.json` から。無ければ ffprobe を再実行して再生成）、キーフレーム間隔（`--keyframes` でスキャン。未実装）、使用箇所一覧（クリップ ID・トラック・区間）、テキスト素材は本文、最後に変更した op（`blame`）。
@@ -962,6 +971,15 @@ selected 8 candidate(s), 296s total — montash does not place them; you decide.
 
 **このスコアは「面白さ」ではない。** 機械的に測れるのは「その区間がまとまって喋っているか」までで、話の重要度は測れない。実素材（21 分の社内ミーティング。人が選んだ 10 区間が手元にある）で確かめたところ、**候補のリストは人が選んだ 10 区間のすべてを 93〜100% 覆う**一方、人と同じ合計時間の枠で上位から採ると人の選択と 76% しか一致しなかった（同じ長さを無作為に採ったときの一致は 69%）。**取りこぼさないためのリストとしては使えるが、順位をそのまま信じて選ぶものではない。**
 
+### `montash suggest cuts --asset <id> [--from <t>] [--to <t>] [--min-silence 5] [--noise-db -40] [--scene 0.4] [--window 5] [--no-scenes] [--top N] [--json]` — W-23
+
+長尺素材の区切り候補（#81）。無音区間（`silencedetect`、音声だけをデコード）と場面転換（`scene` スコア、キーフレームだけをデコード）を測り、候補を時刻と根拠つきで出す。タイムラインには触れない（`mutates: false`）。
+
+- `--min-silence` 秒以上の無音を 1 つずつ候補にし、前後 `--window` 秒の場面転換を根拠として足す。無音に近くない場面転換は `--scene` 以上のものだけ単独の候補にする。
+- 候補の `time_s` は話し始め（無音の終わり。in 点の目安）、`silence.from` は話が止まった位置（out 点の目安）。`score` は無音 30 秒で 1 + 場面転換のスコア。`--top N` で強い順に N 件（時刻順で返す）。
+- 場面転換の位置はキーフレーム間隔の精度（OBS の録画で約 2 秒）。各候補の `look` に、前後 1 分を 5 秒間隔で見る `assets sheet` のコマンドを添える。
+- スライド＋字幕＋手話のような合成レイアウトでは、セッションの境目でも場面転換のスコアは低い（0.1〜0.2）。境目の手がかりは主に無音。実素材（4.5 時間のカンファレンス録画。人が決めたカット点 12 か所）では 11 か所が候補に入り（外れた 1 か所は無音の無い交代）、約 90 秒で終わる。
+
 ---
 
 ---
@@ -986,3 +1004,4 @@ selected 8 candidate(s), 296s total — montash does not place them; you decide.
 | `explain` | W-21 | F-AI-4, F-EXT-4 |
 | `subtitle generate` | W-22 | F-FX-1, N-2 |
 | `suggest highlights` | W-23 | F-AI-4, F-AU-4, N-2 |
+| `suggest cuts` / `assets sheet` | W-23 | F-AI-4 |
