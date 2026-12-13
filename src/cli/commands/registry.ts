@@ -16,6 +16,7 @@ import {
   assetsSetText,
   assetsShow,
 } from "./assets.ts";
+import { assetsSheet } from "./assets-sheet.ts";
 import {
   audioAnalyze,
   audioDuck,
@@ -69,6 +70,7 @@ import { status } from "./status.ts";
 import { subtitleAdd, subtitleList, subtitleRemove, subtitleSet } from "./subtitle.ts";
 import { subtitleGenerate } from "./subtitle-generate.ts";
 import { suggestHighlightsCommand } from "./suggest.ts";
+import { suggestCutsCommand } from "./suggest-cuts.ts";
 import { tag, tagDelete, tagList } from "./tag.ts";
 import { textAdd, textList, textPresets, textRemove, textSet } from "./text.ts";
 import { timelineGaps, timelineShow } from "./timeline.ts";
@@ -100,6 +102,7 @@ export const commands: ReadonlyArray<AnySpec> = [
   spec(importAssets),
   spec(assetsList),
   spec(assetsShow),
+  spec(assetsSheet),
   spec(assetsSet),
   spec(assetsNewText),
   spec(assetsSetText),
@@ -200,4 +203,5 @@ export const commands: ReadonlyArray<AnySpec> = [
   spec(batch),
   spec(explain),
   spec(suggestHighlightsCommand),
+  spec(suggestCutsCommand),
 ];

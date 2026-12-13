@@ -5,6 +5,7 @@
 # 書き起こしエンジン（whisper.cpp）は重い外部依存なので **本物は呼ばない**:
 #   - 主の経路は `--no-transcribe`（ffmpeg の silencedetect だけ）で常に検証する
 #   - 書き起こしを使う経路は W-22 と同じ疑似エンジン（このスクリプトが作る sh）で検証する
+# 後半は長尺素材のカット点探し（#81）: assets sheet（コンタクトシート）と suggest cuts（無音 + 場面転換）
 source "$(dirname "$0")/lib.sh"
 
 root=$(tmp_project_dir)
@@ -154,5 +155,55 @@ section "W-23: --dry-run は何も走らせない"
 out=$(montash -C "$proj" suggest highlights --asset rec --engine-path "$engine" --model "$model" --dry-run --json)
 assert_exit 0 "--dry-run が通る"
 assert_json "$out" '.result.dry_run' 'true' "計画だけを返す"
+
+section "W-23 カット点探し: assets sheet / suggest cuts（#81）"
+croot=$(tmp_project_dir)
+ff="${MONTASH_FFMPEG:-ffmpeg}"
+# 12 秒: 0〜6 秒は赤、6〜12 秒は青（6 秒で場面転換）。音は 0〜4 秒と 7〜12 秒に鳴り、4〜7 秒は無音
+"$ff" -nostdin -v error -y \
+  -f lavfi -i "color=c=red:s=320x180:r=30:d=6" -f lavfi -i "color=c=blue:s=320x180:r=30:d=6" \
+  -f lavfi -i "sine=f=440:r=48000:d=12,volume='if(between(t,4,7),0,1)':eval=frame" \
+  -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0[v]" -map "[v]" -map 2:a \
+  -c:v libx264 -g 30 -pix_fmt yuv420p -c:a aac -shortest "$croot/event.mp4"
+cproj="$croot/p"
+montash init "$cproj" --match "$croot/event.mp4" --json >/dev/null
+montash -C "$cproj" import "$croot/event.mp4" --id ev --json >/dev/null
+assert_exit 0 "import exits 0"
+head_before=$(montash -C "$cproj" log --json | head -c 200)
+
+out=$(montash -C "$cproj" assets sheet ev --every 2 --cols 3 -o "$croot/sheet.jpg" --json)
+assert_exit 0 "assets sheet exits 0"
+assert_file_exists "$croot/sheet.jpg" "一覧画像を書く"
+assert_json "$out" '.result.rows' '2' "6 コマを 3 列で 2 行"
+assert_json "$out" '.result.tiles[4].time_s' '8' "5 枚目は 8 秒"
+assert_json "$out" '.result.tiles[4].row' '1' "5 枚目は 2 行目"
+assert_json "$out" '.result.tiles[4].col' '1' "5 枚目は 2 列目"
+assert_json "$out" '.result.tiles[4].label' '0:00:08' "時刻のラベル"
+out=$(montash -C "$cproj" assets sheet ev --from 5 --to 7 --every 0.5 --cols 4 -o "$croot/near.jpg" --json)
+assert_json "$out" '.result.tiles[1].label' '0:00:05.5' "1 秒未満の間隔は小数でラベルする"
+out=$(montash -C "$cproj" assets sheet ev -o "$croot/sheet.jpg" --json)
+assert_exit 4 "既存の画像は --overwrite なしでは上書きしない"
+
+out=$(montash -C "$cproj" suggest cuts --asset ev --min-silence 2 --scene 0.3 --json)
+assert_exit 0 "suggest cuts exits 0"
+assert_json "$out" '.result.candidates[0].reasons' '["silence","scene"]' "無音と場面転換が重なる位置が候補になる"
+t=$(json_get "$out" '.result.candidates[0].time_s')
+case "$t" in
+  6.9*|7|7.0*) pass "候補の時刻は話し始め（無音の終わり、7 秒付近）: $t" ;;
+  *) fail "候補の時刻が 7 秒付近でない" "time_s: $t" ;;
+esac
+from=$(json_get "$out" '.result.candidates[0].silence.from')
+case "$from" in
+  3.9*|4|4.0*) pass "無音の始まり（4 秒付近）も返す: $from" ;;
+  *) fail "無音の始まりが 4 秒付近でない" "silence.from: $from" ;;
+esac
+case "$(json_get "$out" '.result.candidates[0].look')" in
+  *"assets sheet ev --from"*) pass "前後を見る assets sheet のコマンドを添える" ;;
+  *) fail "assets sheet のコマンドが無い" ;;
+esac
+head_after=$(montash -C "$cproj" log --json | head -c 200)
+if [ "$head_before" = "$head_after" ]; then pass "assets sheet / suggest cuts は履歴を作らない"; else fail "履歴が増えた"; fi
+out=$(montash -C "$cproj" suggest cuts --asset nope --json)
+assert_exit 1 "存在しない素材は E_ASSET_NOT_FOUND"
 
 finish
