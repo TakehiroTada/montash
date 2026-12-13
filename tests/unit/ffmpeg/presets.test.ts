@@ -207,6 +207,35 @@ describe("--hwaccel", () => {
     expect(plan.args).not.toContain("-crf");
     expect(plan.args.join(" ")).toContain("-b:v 8M");
     expect(plan.warnings.map((w) => w.code)).toContain("W_CRF_IGNORED");
+    // --vbitrate が無いので、プリセットの CRF を既定ビットレートへ読み替えたことを伝える
+    expect(plan.warnings.find((w) => w.code === "W_CRF_IGNORED")?.message).toContain("preset's CRF");
+  });
+
+  test("--vbitrate を渡していれば、プリセット由来の CRF では W_CRF_IGNORED を出さない（#78）", async () => {
+    const plan = await buildRenderPlan(base(), dir, join(dir, "hw-vb.mp4"), {
+      preset: "youtube-1080p",
+      hwaccel: "videotoolbox",
+      vbitrate: "8M",
+      encoders: new Set(["h264_videotoolbox"]),
+    });
+    expect(plan.vcodec).toBe("h264_videotoolbox");
+    expect(plan.args).not.toContain("-crf");
+    expect(plan.args.join(" ")).toContain("-b:v 8M");
+    expect(plan.warnings.map((w) => w.code)).not.toContain("W_CRF_IGNORED");
+  });
+
+  test("--crf を明示すれば、--vbitrate があっても W_CRF_IGNORED を出す", async () => {
+    const plan = await buildRenderPlan(base(), dir, join(dir, "hw-crf.mp4"), {
+      preset: "youtube-1080p",
+      hwaccel: "videotoolbox",
+      crf: 20,
+      vbitrate: "8M",
+      encoders: new Set(["h264_videotoolbox"]),
+    });
+    const w = plan.warnings.filter((x) => x.code === "W_CRF_IGNORED");
+    expect(w).toHaveLength(1);
+    expect(w[0]?.message).toContain("--crf is ignored by h264_videotoolbox");
+    expect(plan.args).not.toContain("-crf");
   });
 });
 
