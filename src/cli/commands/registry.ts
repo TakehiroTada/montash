@@ -50,7 +50,16 @@ import { previewBuild, previewStatus } from "./preview.ts";
 import { projectSet, projectShow } from "./project.ts";
 import { proxyBuild, proxyStatus } from "./proxy.ts";
 import { redo } from "./redo.ts";
-import { render, renderAudio, renderBatch, renderGif, renderPresets, renderStill, renderVerify } from "./render.ts";
+import {
+  render,
+  renderAudio,
+  renderBatch,
+  renderGif,
+  renderPresets,
+  renderSplit,
+  renderStill,
+  renderVerify,
+} from "./render.ts";
 import { reset } from "./reset.ts";
 import { revert } from "./revert.ts";
 import { schema } from "./schema.ts";
@@ -163,6 +172,7 @@ export const commands: ReadonlyArray<AnySpec> = [
   spec(renderVerify),
   spec(renderPresets),
   spec(renderBatch),
+  spec(renderSplit),
   spec(renderStill),
   spec(renderGif),
   spec(renderAudio),

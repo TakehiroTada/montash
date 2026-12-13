@@ -38,7 +38,7 @@ export interface GraphOptions {
   resolution: Resolution;
   /** アセット → ffmpeg に渡す入力パス（プレビューはプロキシに差し替える） */
   source: (asset: Asset) => string;
-  /** 区間レンダー（映像のみ。音声は常にタイムライン全体） */
+  /** 区間レンダー。音声は区間の少し手前から組み立てて区間だけを出す（#77。builder.ts buildAudio） */
   range?: GraphRange;
   /**
    * 映像・音声の入力に `-ss` を付けて in 点の手前まで飛ばす（#75。graph/seek.ts）。

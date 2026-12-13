@@ -4,7 +4,7 @@
  *   クリップ正規化（§3）→ トラック内連結 concat / xfade（§4）→ トラック間 overlay（§5）
  *   音声はクリップ正規化（§8.1）→ acrossfade（§8.2）→ adelay → トラック amix → master（§8.3）
  *
- * `render` と `preview build` が共通で使う。`opts.range` を渡すとその区間だけの映像グラフになり、
+ * `render` と `preview build` が共通で使う。`opts.range` を渡すとその区間だけのグラフになり（音声は §8.5）、
  * 出力の先頭が 0 フレームになる（プレビューのセグメント。§11.1）。
  */
 import { MontashError } from "../../cli/errors.ts";
@@ -309,12 +309,57 @@ export function streamOffsetSamples(asset: Asset, sampleRate: number): number {
   return Math.round((v - a) * sampleRate);
 }
 
-function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: TransitionIndex): AudioStream {
+/**
+ * 音声を組み立てる窓（タイムラインのサンプル座標）。区間レンダー（#77）では、区間の少し手前を原点にして
+ * 窓の外のクリップを作らず、窓より前の部分もデコードしない。区間指定が無ければ原点 0・全長。
+ */
+interface AudioWindow {
+  /** 窓の原点（タイムラインのサンプル）。グループはここを 0 として置く */
+  origin: number;
+  /** 窓の長さ（サンプル） */
+  samples: number;
+  /** タイムライン全体の長さ（サンプル。トラックフェードアウトの位置に使う） */
+  total: number;
+  /** 区間レンダーか（false なら今までどおりのグラフ） */
+  partial: boolean;
+}
+
+/**
+ * グループの先頭クリップを `skip` サンプル後ろから始めても、窓の中の音が変わらないか。
+ * 速度変更・エフェクト（状態や時刻を持ちうる）は対象外。フェードイン中・フェードアウト中・
+ * 次のクリップとのクロスフェードにかかる位置からは始めない。
+ */
+function canSkipHead(ctx: GraphContext, clip: Clip, samples: number, crossfade: number, skip: number): boolean {
+  if (clip.speed !== 1 || (clip.effects?.length ?? 0) > 0) return false;
+  const fade = clip.audio?.fade;
+  if (fade && fade.in_f > 0 && ctx.samples(fade.in_f) > skip) return false;
+  const fadeOut = fade && fade.out_f > 0 ? Math.min(ctx.samples(fade.out_f), samples) : 0;
+  return skip <= samples - Math.max(fadeOut, crossfade, 1);
+}
+
+function audioGroupStream(
+  ctx: GraphContext,
+  group: ClipGroup<Clip>,
+  index: TransitionIndex,
+  win: AudioWindow,
+): AudioStream | null {
+  const cuts = group.clips.map((clip) => cutFor(clip, index));
+  const lengths = cuts.map((cut) => ctx.samples(cut.frames));
+  const crossfades = group.transitions.map((t) => ctx.samples(t.duration_f));
+  const first = group.clips[0]!;
+  const groupStart = ctx.samples(first.start_f - cuts[0]!.extIn) + (first.audio?.offset_smp ?? 0);
+  if (win.partial) {
+    // 窓に 1 サンプルもかからないグループは作らない（重なり分を引かない長さで見るので安全側）
+    const groupEnd = groupStart + lengths.reduce((n, l) => n + l, 0);
+    if (groupEnd <= win.origin || groupStart >= win.origin + win.samples) return null;
+  }
+  // 窓より前にはみ出す先頭クリップは、窓の原点から始める（その前をデコードしない。#77）
+  const want = win.origin - groupStart;
+  const skip = win.partial && want > 0 && canSkipHead(ctx, first, lengths[0]!, crossfades[0] ?? 0, want) ? want : 0;
+
   const parts: AudioStream[] = [];
-  let firstExtIn = 0;
   group.clips.forEach((clip, i) => {
-    const cut = cutFor(clip, index);
-    if (i === 0) firstExtIn = cut.extIn;
+    const cut = cuts[i]!;
     const asset = ctx.asset(clip.asset);
     if (asset.type === "image") throw new MontashError("E_USAGE", `clip "${clip.id}" has no audio stream`);
     // in/out は映像の先頭フレームを 0 とする時刻。音声の start_time が映像とずれている素材では、
@@ -322,19 +367,29 @@ function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: Tran
     const offset = streamOffsetSamples(asset, ctx.sampleRate);
     const rawStart = ctx.samples(cut.srcIn) + offset;
     const end = ctx.samples(cut.srcOut) + offset;
-    const start = Math.max(0, rawStart);
+    let start = Math.max(0, rawStart);
+    let lead = start - rawStart;
+    const head = i === 0 ? skip : 0;
+    if (head > 0) {
+      // 先頭の無音（lead）から先に消費し、残りを素材の切り出し位置に足す（速度 1 なのでサンプルは 1:1）
+      const fromSource = Math.max(0, head - lead);
+      lead = Math.max(0, lead - head);
+      start += fromSource;
+    }
     // in 点の手前まで入力シークする（#75）。シーク後のサンプル 0 は元の音声の fromSample 目
     const seek = audioInputSeek(ctx, asset, start);
     const input = ctx.addInput([...(seek?.args ?? []), "-i", ctx.opts.source(asset)]);
+    const fade = clip.audio?.fade;
     parts.push(
       normalizeAudioClip(ctx, {
         stream: `${input}:a:0`,
         startSample: start - (seek?.fromSample ?? 0),
         sourceSamples: Math.max(0, end - start),
-        leadSamples: start - rawStart,
-        samples: ctx.samples(cut.frames),
+        leadSamples: lead,
+        samples: lengths[i]! - head,
         gainDb: clip.audio?.gain_db ?? 0,
-        fade: clip.audio?.fade,
+        // 先頭を飛ばしたクリップのフェードインは飛ばした部分で終わっている（canSkipHead）
+        fade: head > 0 && fade ? { ...fade, in_f: 0 } : fade,
         speed: clip.speed,
         pitchKeep: clip.pitch_keep,
         effects: clip.effects,
@@ -342,14 +397,8 @@ function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: Tran
       }),
     );
   });
-  const folded = foldAcrossfade(
-    ctx,
-    parts,
-    group.transitions.map((t) => ctx.samples(t.duration_f)),
-  );
-  const first = group.clips[0]!;
-  const delay = ctx.samples(first.start_f - firstExtIn) + (first.audio?.offset_smp ?? 0);
-  return delayAudio(ctx, folded, delay);
+  const folded = foldAcrossfade(ctx, parts, crossfades);
+  return delayAudio(ctx, folded, groupStart + skip - win.origin);
 }
 
 /**
@@ -366,7 +415,7 @@ function simpleDuckDb(duck: Ducking, levelDb: number): number {
  * サイドチェイン側は `asplit` で複製し、片方を `sidechaincompress` の 2 入力目にする
  * （サイドチェイン自身も最終ミックスに残るため）。
  */
-function applyDucking(ctx: GraphContext, byTrack: Map<string, AudioStream>): void {
+function applyDucking(ctx: GraphContext, byTrack: Map<string, AudioStream>, originS = 0): void {
   for (const duck of ctx.project.audio.ducking) {
     const target = byTrack.get(duck.target);
     if (!target) {
@@ -384,7 +433,11 @@ function applyDucking(ctx: GraphContext, byTrack: Map<string, AudioStream>): voi
         ctx.warn("W_DUCK_ANALYSIS_MISSING", `ducking "${duck.id}": no sidechain analysis; --simple ducking skipped`);
         continue;
       }
-      byTrack.set(duck.target, simpleDuck(ctx, target, analysis.windows, simpleDuckDb(duck, analysis.level_db)));
+      // 発話区間はタイムラインの秒。区間レンダーでは窓の原点を引く（#77）
+      const windows = originS
+        ? analysis.windows.map((w) => ({ ...w, from: w.from - originS, to: w.to - originS }))
+        : analysis.windows;
+      byTrack.set(duck.target, simpleDuck(ctx, target, windows, simpleDuckDb(duck, analysis.level_db)));
       continue;
     }
     const sidechain = byTrack.get(duck.sidechain);
@@ -408,40 +461,78 @@ function applyDucking(ctx: GraphContext, byTrack: Map<string, AudioStream>): voi
 }
 
 /** 1 本の音声トラックを合成する（クリップ正規化 → acrossfade → adelay → amix → トラックゲイン・フェード） */
-function buildAudioTrack(ctx: GraphContext, track: Track, index: TransitionIndex, samples: number): AudioStream | null {
+function buildAudioTrack(
+  ctx: GraphContext,
+  track: Track,
+  index: TransitionIndex,
+  win: AudioWindow,
+): AudioStream | null {
   const clips = track.clips
     .filter(isMediaClip)
     .filter((c) => !c.audio?.muted)
     .sort((a, b) => a.start_f - b.start_f);
   if (!clips.length) return null;
-  const groups = groupByTransitions(clips, index).map((group) => audioGroupStream(ctx, group, index));
+  const groups = groupByTransitions(clips, index)
+    .map((group) => audioGroupStream(ctx, group, index, win))
+    .filter((g): g is AudioStream => g !== null);
+  const samples = win.samples;
   const gain = ctx.project.audio.track_gain_db[track.id] ?? 0;
   let mixed = fitAudio(ctx, mixAudio(ctx, groups, samples), samples, gain ? [`volume=${gain}dB`] : []);
-  // トラックフェード（`montash fade --track A1` / `--with-audio`）
+  // トラックフェード（`montash fade --track A1` / `--with-audio`）。位置はタイムライン座標なので窓の原点を引く
+  // （窓の原点はフェードの始まりより後ろに置かない。trackFadeStarts / buildAudio）
   const fades: string[] = [];
-  if (track.fade.in_f > 0) fades.push(`afade=t=in:ss=0:ns=${ctx.samples(track.fade.in_f)}:curve=tri`);
+  if (track.fade.in_f > 0) fades.push(`afade=t=in:ss=${0 - win.origin}:ns=${ctx.samples(track.fade.in_f)}:curve=tri`);
   if (track.fade.out_f > 0) {
     const n = ctx.samples(track.fade.out_f);
-    fades.push(`afade=t=out:ss=${samples - n}:ns=${n}:curve=tri`);
+    fades.push(`afade=t=out:ss=${win.total - n - win.origin}:ns=${n}:curve=tri`);
   }
   if (fades.length) mixed = { label: ctx.chain(mixed.label, fades, "a"), samples };
   return mixed;
 }
 
-function buildAudio(ctx: GraphContext, total: number): string {
-  const samples = ctx.samples(total);
+/** 区間の何秒手前から音声を組み立てるか（ダッキングの立ち上がり・リリースなど、前の音の影響を残す余白） */
+export const AUDIO_RANGE_MARGIN_S = 10;
+
+/** 音声トラックのフェードが始まる位置（タイムラインのサンプル）。窓の原点はこれより後ろに置かない */
+function trackFadeStarts(ctx: GraphContext, total: number): number[] {
+  const out: number[] = [];
+  for (const track of ctx.project.tracks) {
+    if (track.kind !== "audio" || track.muted || !track.clips.length) continue;
+    if (track.fade.in_f > 0) out.push(0);
+    if (track.fade.out_f > 0) out.push(total - ctx.samples(track.fade.out_f));
+  }
+  return out;
+}
+
+function buildAudio(ctx: GraphContext, total: number, range?: GraphRange): string {
+  const totalSamples = ctx.samples(total);
+  let win: AudioWindow = { origin: 0, samples: totalSamples, total: totalSamples, partial: false };
+  let cut: { start: number; end: number } | undefined;
+  if (range) {
+    const from = ctx.samples(range.from_f);
+    const to = ctx.samples(range.to_f);
+    let origin = Math.max(0, from - Math.round(AUDIO_RANGE_MARGIN_S * ctx.sampleRate));
+    for (const at of trackFadeStarts(ctx, totalSamples)) if (at < from) origin = Math.min(origin, Math.max(0, at));
+    win = { origin, samples: to - origin, total: totalSamples, partial: true };
+    cut = { start: from - origin, end: to - origin };
+  }
   const index = indexTransitions(audioTransitions(ctx.project));
   // トラック ID → 合成済みストリーム（ダッキングで差し替えても合成順は変わらない）
   const byTrack = new Map<string, AudioStream>();
   for (const track of ctx.project.tracks) {
     if (track.kind !== "audio" || track.muted || !track.clips.length) continue;
-    const stream = buildAudioTrack(ctx, track, index, samples);
+    const stream = buildAudioTrack(ctx, track, index, win);
     if (stream) byTrack.set(track.id, stream);
   }
-  applyDucking(ctx, byTrack);
-  const extra = [`volume=${ctx.project.audio.master_gain_db}dB`];
+  applyDucking(ctx, byTrack, win.origin / ctx.sampleRate);
+  const extra = [
+    // 区間レンダー: 窓から区間だけを切り出してから、マスターゲインと loudnorm を掛ける（loudnorm は区間で測る）
+    ...(cut ? [`atrim=start_sample=${cut.start}:end_sample=${cut.end}`, "asetpts=PTS-STARTPTS"] : []),
+    `volume=${ctx.project.audio.master_gain_db}dB`,
+  ];
   if (ctx.opts.loudnorm) extra.push(...loudnormFilters(ctx, ctx.opts.loudnorm));
-  const master = fitAudio(ctx, mixAudio(ctx, [...byTrack.values()], samples), samples, extra);
+  const length = cut ? cut.end - cut.start : win.samples;
+  const master = fitAudio(ctx, mixAudio(ctx, [...byTrack.values()], win.samples), length, extra);
   return `[${master.label}]`;
 }
 
@@ -460,8 +551,6 @@ export function buildGraph(project: Project, opts: GraphOptions): FilterGraph {
   const wantAudio = opts.audio ?? true;
   if (!wantVideo && !wantAudio) throw new MontashError("E_USAGE", "a filter graph needs video, audio or both");
   const range = opts.range ?? { from_f: 0, to_f: total };
-  if (opts.range && wantAudio)
-    throw new MontashError("E_USAGE", "partial ranges are video only (audio is always built for the whole timeline)");
   if (
     !Number.isSafeInteger(range.from_f) ||
     !Number.isSafeInteger(range.to_f) ||
@@ -473,13 +562,13 @@ export function buildGraph(project: Project, opts: GraphOptions): FilterGraph {
 
   const ctx = new GraphContext(project, opts);
   const mapVideo = wantVideo ? `[${buildVideo(ctx, range, total)}]` : "";
-  const mapAudio = wantAudio ? buildAudio(ctx, total) : "";
+  const mapAudio = wantAudio ? buildAudio(ctx, total, opts.range) : "";
   return {
     inputs: ctx.inputs,
     filterComplex: ctx.chains.join(";"),
     mapVideo,
     mapAudio,
-    totalFrames: wantVideo ? range.to_f - range.from_f : total,
+    totalFrames: range.to_f - range.from_f,
     fps: ctx.fps,
     resolution: ctx.res,
     warnings: ctx.warnings,

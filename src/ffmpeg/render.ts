@@ -81,7 +81,7 @@ export interface RenderOptions {
   pixFmt?: string;
   fps?: number;
   twoPass?: boolean;
-  /** 部分レンダー（still / gif）。映像のみ */
+  /** 部分レンダー（`render --from/--to`、`render split`、still / gif）。音声も区間だけを書き出す（#77） */
   range?: RenderRange;
   /** 2 パス目のログ接頭辞（既定は出力パス） */
   passLogPrefix?: string;
@@ -169,11 +169,7 @@ export async function buildRenderPlan(
   if (stillFrames === 1 && !range) range = { from_f: 0, to_f: 1 };
 
   const wantVideo = preset.video !== null;
-  const wantAudio = preset.audio !== null && range === undefined;
-  if (preset.audio !== null && range !== undefined)
-    warnings.push(
-      warning("W_AUDIO_OMITTED", `${presetName}: a partial range is video only, so the output has no audio track`),
-    );
+  const wantAudio = preset.audio !== null;
 
   // ASS の生成・書き出し（I/O）はグラフの外で行い、書き出し済みのパスだけを渡す（docs/07 §6）。
   // 映像を持たない出力（audio-only）では焼くものが無いので用意しない。
@@ -287,21 +283,21 @@ export async function buildRenderPlan(
         "loudness normalization is enabled but no measurement was supplied; audio is rendered as is.",
       ),
     );
-  if (preset.maxDurationS !== undefined && framesToSeconds(total, fps) > preset.maxDurationS)
+  if (preset.maxDurationS !== undefined && framesToSeconds(durationF, fps) > preset.maxDurationS)
     warnings.push(
       warning(
         "W_PRESET_DURATION",
-        `${presetName}: the timeline is ${framesToSeconds(total, fps).toFixed(1)}s, longer than the ${preset.maxDurationS}s this preset targets`,
+        `${presetName}: the ${range ? "range" : "timeline"} is ${framesToSeconds(durationF, fps).toFixed(1)}s, longer than the ${preset.maxDurationS}s this preset targets`,
       ),
     );
 
+  // 区間レンダーも、区間のフレーム数で検証できる（#77）
   const verifiable =
     wantVideo &&
     wantAudio &&
-    range === undefined &&
     graph.fps.num === fps.num &&
     graph.fps.den === fps.den &&
-    durationF === total;
+    durationF === (range ? range.to_f - range.from_f : total);
 
   return {
     args,
@@ -458,7 +454,17 @@ interface ProbeStream {
   channels?: number;
 }
 
-export async function verifyRender(bins: Binaries, path: string, project: Project, resolution?: Resolution) {
+/**
+ * 出力を ffprobe して、映像フレーム数・fps・音声尺・ストリーム構成を検証する。
+ * `expectedFrames` を省略するとタイムライン全長と比べる（区間レンダーは区間のフレーム数を渡す。#77）。
+ */
+export async function verifyRender(
+  bins: Binaries,
+  path: string,
+  project: Project,
+  resolution?: Resolution,
+  expectedFrames?: number,
+) {
   const raw = (await runFfprobeJson(bins, [
     "-v",
     "error",
@@ -473,7 +479,7 @@ export async function verifyRender(bins: Binaries, path: string, project: Projec
   const streams = raw.streams ?? [];
   const video = streams.find((s) => s.codec_type === "video");
   const audio = streams.find((s) => s.codec_type === "audio");
-  const total = timelineDurationF(project);
+  const total = expectedFrames ?? timelineDurationF(project);
   const duration = framesToSeconds(total, project.settings.fps);
   const expectedFps = project.settings.fps.num / project.settings.fps.den;
   const ratio = video?.avg_frame_rate?.split("/").map(Number);

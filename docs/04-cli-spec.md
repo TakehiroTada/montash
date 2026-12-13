@@ -199,7 +199,7 @@ JSON 出力の時間フィールドは常に次の 3 つを併記する。
 | `import` | `--thumbs`, `--waveform` | `proxy build --thumbs/--waveform` は実装済み |
 | `assets show` | `--keyframes` | `--probe` は実装済み |
 | `clip add` | `--loop` | `--ripple` と `--on-overlap overwrite|push` は実装済み（docs/13 D-9）。意味論は `clip move` と同じ |
-| `render` | `--from`, `--to`, `--skip-validate` | 区間レンダーは `render gif --from/--to` で可能。それ以外（`--last` `--vcodec` `--acodec` `--vbitrate` `--abitrate` `--pix-fmt` `--fps` `--two-pass` `--hwaccel` `--reframe`）は**すべて実装済み**、プリセットは 10 種 |
+| `render` | `--skip-validate` | `--from` / `--to`（区間レンダー。音声込み・区間のフレーム数で検証）と、区間ごとに別ファイルへ書き出す `render split` は実装済み（#77）。それ以外（`--last` `--vcodec` `--acodec` `--vbitrate` `--abitrate` `--pix-fmt` `--fps` `--two-pass` `--hwaccel` `--reframe`）は**すべて実装済み**、プリセットは 10 種 |
 | `log` | `--since` | |
 | `commit` | `--body-file`, `--amend`, `--from-worktree` | `-m` / `--body` / `--last` / `--ops` / `--tag` / `--author` / `--allow-empty` / `--auto-message` は実装済み |
 | `project set` | `fps` / `resolution` キー | それ以外のキーは実装済み |
@@ -780,8 +780,18 @@ montash render -o <path> [--preset <name>] [--from <t>] [--to <t>]
 - `--last`: 前回のレンダーオプションを `.montash/render/last.json` から復元。
 - 実行前に `validate` を自動実行（error があれば終了コード 5、`--skip-validate` で回避）。
 - 完了後 `render verify` を自動実行し、結果に `output: { path, size, duration, streams }` を含める。
+- `--from <t>` / `--to <t>`: タイムラインの `[from, to)` だけを書き出す（`--to` は含まない。省略時は 0 / 末尾）。音声も区間だけを書き出し、`loudnorm` は区間で測る。区間のフレーム数で `render verify` する。音声は区間の 10 秒手前から組み立てる（docs/07 §8.5）。
 
-### `montash render verify <path> [--json]` — W-09
+### `montash render split (--range <name>=<from>..<to>)... [--ranges <file.json>] -o <out/{name}.mp4|dir> [--parallel 1]` — W-12
+
+1 本のタイムライン（イベント録画など）から、**複数の区間をそれぞれ別ファイルに**書き出す（#77）。各区間は `render --from --to` と同じ（音声込み・区間ごとに loudnorm を測る・フレーム数を検証）。
+
+- 区間は `--range <name>=<from>..<to>`（繰り返し可）と `--ranges <file.json>`（`[{ "name": "...", "from": "...", "to": "..." }]`）で渡す。時刻は `--at` と同じ表記（秒 / `HH:MM:SS.mmm` / `f:<frames>`）。
+- `-o` は `{name}` を含むテンプレート（`out/{name}.mp4`）か、出力ディレクトリ（`<dir>/<name><ext>`）。拡張子付きで `{name}` が無いと `E_USAGE`。区間名の重複も `E_USAGE`。
+- `--parallel N` で N 区間を同時に書き出す。エンコード系オプション（`--preset` `--hwaccel` `--vbitrate` …）は全区間に共通。
+- 結果は入力順の `outputs[]`（`name` / `from_f` / `to_f` / `valid` / `path` …）。
+
+### `montash render verify <path> [--from <t>] [--to <t>] [--json]` — W-09
 
 出力ファイルを `ffprobe -count_frames` し、映像フレーム数が `duration_f`（または `--from/--to` 区間、`--fps` 指定時は換算値）と**厳密に一致**するか、音声尺が ±1 フレーム以内か、ストリーム構成が期待どおりかを検証。
 
