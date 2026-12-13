@@ -100,6 +100,24 @@ assert_exit 0 "render verify --from で区間の出力を検証できる"
 assert_json "$out" '.result.expected_frames' '90' "区間のフレーム数と比べる"
 out=$(montash -C "$long" render verify "$long/out/part2.mp4" --json)
 assert_exit 5 "区間の出力を全尺として検証すると失敗する"
+# 速い検証（パケット数。#80）
+out=$(montash -C "$long" render verify "$long/out/part2.mp4" --from 2 --fast --json)
+assert_exit 0 "render verify --fast exits 0"
+assert_json "$out" '.result.method' 'fast' "パケット数で数える"
+assert_json "$out" '.result.actual_frames' '90' "数は全デコードと同じ"
+out=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/fast.mp4" --preset web-preview \
+  --resolution 160x90 --preset-speed ultrafast --verify fast --progress none --json)
+assert_exit 0 "render --verify fast exits 0"
+assert_json "$out" '.result.method' 'fast' "render の自動検証も速いモード"
+assert_json "$out" '.result.valid' 'true' "30 フレームで検証を通る"
+out=$(montash -C "$long" render --from 0 --to 1 -o "$long/out/none.mp4" --preset web-preview \
+  --resolution 160x90 --preset-speed ultrafast --verify none --progress none --json)
+assert_exit 0 "render --verify none exits 0"
+assert_json "$out" '.result.valid' 'null' "検証しない"
+case "$out" in
+  *'"W_VERIFY_SKIPPED"'*) pass "検証しなかったことを警告で知らせる" ;;
+  *) fail "検証しなかったことを警告で知らせる" "warnings に W_VERIFY_SKIPPED が無い" ;;
+esac
 # render --from/--to（1 区間）。dry-run の音声グラフは区間だけを切り出す
 out=$(montash -C "$long" render --from 1 --to 3.5 -o "$long/out/mid.mp4" --preset web-preview --dry-run --json)
 assert_exit 0 "render --from --to --dry-run exits 0"

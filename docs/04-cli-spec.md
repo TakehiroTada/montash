@@ -779,7 +779,7 @@ montash render -o <path> [--preset <name>] [--from <t>] [--to <t>]
 - `--progress jsonl`: 1 行 1 JSON（`{"frame":1234,"fps":98.2,"time":41.2,"percent":92.6,"eta":3.1,"speed":"3.2x"}`）を stdout に。人間向け `text` は 1 行更新のプログレスバー。
 - `--last`: 前回のレンダーオプションを `.montash/render/last.json` から復元。
 - 実行前に `validate` を自動実行（error があれば終了コード 5、`--skip-validate` で回避）。
-- 完了後 `render verify` を自動実行し、結果に `output: { path, size, duration, streams }` を含める。
+- 完了後 `render verify` を自動実行し、結果に `output: { path, size, duration, streams }` を含める。`--verify full|fast|none`（既定 full。`render split` / `render batch` も同じ）で方法を選ぶ: `fast` はデコードせずにパケットを数える（40 分の 1080p60 でも約 1 秒）、`none` は検証しない（`W_VERIFY_SKIPPED`）。#80
 - `--from <t>` / `--to <t>`: タイムラインの `[from, to)` だけを書き出す（`--to` は含まない。省略時は 0 / 末尾）。音声も区間だけを書き出し、`loudnorm` は区間で測る。区間のフレーム数で `render verify` する。音声は区間の 10 秒手前から組み立てる（docs/07 §8.5）。
 
 ### `montash render split (--range <name>=<from>..<to>)... [--ranges <file.json>] -o <out/{name}.mp4|dir> [--parallel 1]` — W-12
@@ -791,9 +791,9 @@ montash render -o <path> [--preset <name>] [--from <t>] [--to <t>]
 - `--parallel N` で N 区間を同時に書き出す。エンコード系オプション（`--preset` `--hwaccel` `--vbitrate` …）は全区間に共通。
 - 結果は入力順の `outputs[]`（`name` / `from_f` / `to_f` / `valid` / `path` …）。
 
-### `montash render verify <path> [--from <t>] [--to <t>] [--json]` — W-09
+### `montash render verify <path> [--from <t>] [--to <t>] [--fast] [--json]` — W-09
 
-出力ファイルを `ffprobe -count_frames` し、映像フレーム数が `duration_f`（または `--from/--to` 区間、`--fps` 指定時は換算値）と**厳密に一致**するか、音声尺が ±1 フレーム以内か、ストリーム構成が期待どおりかを検証。
+出力ファイルを `ffprobe -count_frames` し、映像フレーム数が `duration_f`（または `--from/--to` 区間、`--fps` 指定時は換算値）と**厳密に一致**するか、音声尺が ±1 フレーム以内か、ストリーム構成が期待どおりかを検証。`--fast` は `-count_frames`（全フレームのデコード）の代わりに `-count_packets` で数える。montash の出力は 1 パケット 1 フレームなので数は同じで、長尺でも数秒で終わる（デコードできない壊れたフレームは full でしか見つからない）。結果の `method` に `full` / `fast` が入る。
 
 ### `montash render presets [--json]` / `montash render batch --preset <name[:opts]>... -o <dir> [--parallel 1]` — W-12
 

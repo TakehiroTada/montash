@@ -448,11 +448,19 @@ interface ProbeStream {
   width?: number;
   height?: number;
   nb_read_frames?: string;
+  nb_read_packets?: string;
   duration?: string;
   avg_frame_rate?: string;
   sample_rate?: string;
   channels?: number;
 }
+
+/**
+ * 検証の方法（#80）。`full` は全フレームをデコードして数える（`-count_frames`）。
+ * `fast` はデコードせずにパケットを数える（`-count_packets`）。montash の出力は 1 パケット 1 フレームなので
+ * 同じ数になり、長尺でも数秒で終わる。壊れたパケット（デコードできないフレーム）は full でしか見つからない。
+ */
+export type VerifyMethod = "full" | "fast";
 
 /**
  * 出力を ffprobe して、映像フレーム数・fps・音声尺・ストリーム構成を検証する。
@@ -464,11 +472,12 @@ export async function verifyRender(
   project: Project,
   resolution?: Resolution,
   expectedFrames?: number,
+  method: VerifyMethod = "full",
 ) {
   const raw = (await runFfprobeJson(bins, [
     "-v",
     "error",
-    "-count_frames",
+    method === "fast" ? "-count_packets" : "-count_frames",
     "-show_streams",
     "-show_format",
     "-of",
@@ -484,9 +493,9 @@ export async function verifyRender(
   const expectedFps = project.settings.fps.num / project.settings.fps.den;
   const ratio = video?.avg_frame_rate?.split("/").map(Number);
   const actualFps = ratio?.length === 2 ? ratio[0]! / ratio[1]! : NaN;
+  const counted = method === "fast" ? video?.nb_read_packets : video?.nb_read_frames;
   const errors: string[] = [];
-  if (Number(video?.nb_read_frames) !== total)
-    errors.push(`video frame count ${video?.nb_read_frames ?? "missing"} != ${total}`);
+  if (Number(counted) !== total) errors.push(`video frame count ${counted ?? "missing"} != ${total}`);
   if (Math.abs(actualFps - expectedFps) > 1e-6 || !Number.isFinite(actualFps))
     errors.push("video FPS differs from project");
   if (
@@ -507,7 +516,8 @@ export async function verifyRender(
   const result = {
     valid: errors.length === 0,
     expected_frames: total,
-    actual_frames: Number(video?.nb_read_frames) || 0,
+    actual_frames: Number(counted) || 0,
+    method,
     errors,
     output: { path, size: (await stat(path)).size, duration: Number(raw.format?.duration), streams },
   };
