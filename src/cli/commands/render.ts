@@ -70,7 +70,17 @@ const ENCODE_OPTIONS = {
   threads: { type: "number", describe: "encoder threads" },
   overwrite: { type: "boolean", describe: "replace an existing output after successful verification" },
   progress: { type: "string", describe: "progress output", choices: ["text", "jsonl", "none"], default: "text" },
+  verify: {
+    type: "string",
+    describe:
+      "check the output: full (decode every frame) | fast (count packets, seconds even for long outputs) | none",
+    choices: ["full", "fast", "none"],
+    default: "full",
+  },
 } as const;
+
+type VerifyMode = "full" | "fast" | "none";
+const verifyMode = (args: Record<string, unknown>): VerifyMode => (args.verify ?? "full") as VerifyMode;
 
 // ---------------------------------------------------------------------------
 // 出力先の安全確認（プロジェクト・素材・.montash を壊さない）
@@ -134,6 +144,7 @@ const LAST_KEYS = [
   "hwaccel",
   "twoPass",
   "threads",
+  "verify",
 ] as const;
 
 type ArgRecord = Record<string, unknown>;
@@ -245,6 +256,8 @@ interface ExecuteInput {
   plan: RenderPlan;
   overwrite: boolean;
   progress: string;
+  /** レンダー後の検証（#80）。既定 full */
+  verify?: VerifyMode;
 }
 
 interface ExecuteResult {
@@ -296,9 +309,11 @@ async function executeRender(input: ExecuteInput): Promise<ExecuteResult> {
       signal: controller.signal,
       onProgress,
     });
-    const verified = plan.verifiable
-      ? await verifyRender(bins, tmp, input.project, plan.resolution, plan.duration_f)
-      : null;
+    const mode = input.verify ?? "full";
+    const verified =
+      plan.verifiable && mode !== "none"
+        ? await verifyRender(bins, tmp, input.project, plan.resolution, plan.duration_f, mode)
+        : null;
     if (controller.signal.aborted) throw new MontashError("E_FFMPEG_CANCELLED", "render cancelled", { exitCode: 130 });
     if (input.overwrite) await rename(tmp, output);
     else {
@@ -396,17 +411,23 @@ function parseRange(project: Project, from: unknown, to: unknown, what = ""): Ra
   return f === 0 && t === total ? undefined : { from_f: f, to_f: t };
 }
 
-function planWarnings(plan: RenderPlan): Warning[] {
+function planWarnings(plan: RenderPlan, mode: VerifyMode = "full"): Warning[] {
   const warnings = [...plan.warnings];
   if (!plan.verifiable)
     warnings.push(
       warning(
         "W_VERIFY_SKIPPED",
-        "this output is not a full-length A/V render at the timeline fps, so the exact-frame verification is skipped",
+        "this output is not an A/V render at the timeline fps, so the exact-frame verification is skipped",
         {
           hint: "Use `montash render verify <path>` on a full render to check frame counts.",
         },
       ),
+    );
+  else if (mode === "none")
+    warnings.push(
+      warning("W_VERIFY_SKIPPED", "the output is not verified (--verify none)", {
+        hint: "Run `montash render verify <path> --fast` later, or use --verify fast (packet count, seconds).",
+      }),
     );
   return warnings;
 }
@@ -447,7 +468,7 @@ export const render = defineCommand({
     const plan = await buildRenderPlan(project, dir, output, options);
     const loudnorm = describeLoudnorm(audio.passes.loudnorm, project);
     const command = commandArray(bins, plan, overwrite);
-    const warnings = [...planWarnings(plan), ...audio.warnings];
+    const warnings = [...planWarnings(plan, verifyMode(args)), ...audio.warnings];
 
     if (ctx.globals.dryRun)
       return {
@@ -471,6 +492,7 @@ export const render = defineCommand({
       plan,
       overwrite,
       progress: String(args.progress ?? "text"),
+      verify: verifyMode(args),
     });
     await atomicWrite(
       join(projectPaths(dir).renderDir, "last.json"),
@@ -496,10 +518,12 @@ export const renderVerify = defineCommand({
   options: {
     from: { type: "string", describe: "the render was a range starting here", time: true },
     to: { type: "string", describe: "the render was a range ending here (exclusive)", time: true },
+    fast: { type: "boolean", describe: "count packets instead of decoding every frame (seconds even for long files)" },
   },
   examples: [
     { cmd: "montash render verify ./out/my-vlog.mp4", note: "compare the file against the timeline frame count" },
     { cmd: "montash render verify ./out/session1.mp4 --from 00:19:55 --to 01:05:25" },
+    { cmd: "montash render verify ./out/long.mp4 --fast", note: "count packets (no decoding)" },
   ],
   async handler(ctx, args) {
     const project = await loadProject(ctx.requireProjectDir());
@@ -510,6 +534,7 @@ export const renderVerify = defineCommand({
       project,
       undefined,
       range ? range.to_f - range.from_f : undefined,
+      args.fast ? "fast" : "full",
     );
     return { result, human: `verified ${result.actual_frames} frames with audio: ${result.output.path}` };
   },
@@ -605,6 +630,13 @@ export const renderBatch = defineCommand({
     parallel: { type: "number", describe: "how many renders to run at once", default: 1 },
     overwrite: { type: "boolean", describe: "replace existing outputs" },
     progress: { type: "string", describe: "progress output", choices: ["text", "jsonl", "none"], default: "text" },
+    verify: {
+      type: "string",
+      describe:
+        "check the output: full (decode every frame) | fast (count packets, seconds even for long outputs) | none",
+      choices: ["full", "fast", "none"],
+      default: "full",
+    },
     "dry-run-each": { type: "boolean", describe: "only build the commands (same as --dry-run)", hidden: true },
   },
   examples: [
@@ -651,7 +683,7 @@ export const renderBatch = defineCommand({
         output,
         plan,
         command: commandArray(bins, plan, overwrite),
-        warnings: planWarnings(plan),
+        warnings: planWarnings(plan, verifyMode(args)),
       });
     }
 
@@ -686,7 +718,17 @@ export const renderBatch = defineCommand({
         const job = queue.shift();
         if (!job) return;
         outputs.push(
-          await executeRender({ ctx, dir, project, bins, output: job.output, plan: job.plan, overwrite, progress }),
+          await executeRender({
+            ctx,
+            dir,
+            project,
+            bins,
+            output: job.output,
+            plan: job.plan,
+            overwrite,
+            progress,
+            verify: verifyMode(args),
+          }),
         );
       }
     };
@@ -839,7 +881,7 @@ export const renderSplit = defineCommand({
         plan,
         loudnorm: describeLoudnorm(audio.passes.loudnorm, project),
         command: commandArray(bins, plan, overwrite),
-        warnings: [...planWarnings(plan), ...audio.warnings].map((w) => ({
+        warnings: [...planWarnings(plan, verifyMode(args)), ...audio.warnings].map((w) => ({
           ...w,
           message: `${job.name}: ${w.message}`,
         })),
@@ -884,6 +926,7 @@ export const renderSplit = defineCommand({
           plan: planned.plan,
           overwrite,
           progress,
+          verify: verifyMode(args),
         });
         results.set(job.name, {
           name: job.name,
