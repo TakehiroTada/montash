@@ -106,6 +106,8 @@ export interface PrepareAudioOptions {
   skipNormalize?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** 区間レンダー（#77）。loudnorm は書き出す区間だけで測る */
+  range?: { from_f: number; to_f: number } | undefined;
 }
 
 /**
@@ -169,6 +171,7 @@ export async function prepareAudio(
     // 測定は元の素材を読む（render / preview とも resolveAssetPath を渡す）ので入力シークできる（#75）
     seekInputs: true,
     video: false,
+    ...(opts.range ? { range: opts.range } : {}),
     ...(passes.ducking ? { ducking: passes.ducking } : {}),
   });
   const measured = await measureLoudnorm(bins, graph, target, {

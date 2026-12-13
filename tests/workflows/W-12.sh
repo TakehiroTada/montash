@@ -2,6 +2,7 @@
 # W-12. 複数フォーマットで一括書き出し（docs/03-workflows.md W-12, docs/04 §14, docs/07 §9）
 #   render presets → render --preset instagram-reel --reframe center --dry-run
 #   → render batch --preset web-preview --preset instagram-reel:--reframe=center -o out/
+#   → render split（1 本の長い素材を区間ごとのファイルへ。#77）/ render --from --to
 source "$(dirname "$0")/lib.sh"
 
 fixtures="$MONTASH_REPO/tests/fixtures"
@@ -71,6 +72,43 @@ assert_json "$out" '.result.valid' 'true' "web-preview のフレーム数が一�
 out=$(montash -C "$proj" render verify "$proj/out/trip_instagram-reel.mp4" --json)
 assert_exit 0 "verify (instagram-reel) exits 0"
 assert_json "$out" '.result.valid' 'true' "instagram-reel のフレーム数が一致"
+
+section "W-12 step 4: 区間ごとに別ファイルへ（render split / render --from --to。#77）"
+long="$root/event"
+montash init "$long" --fps 30 --resolution 320x180 --json >/dev/null
+montash -C "$long" import "$fixtures/a.mp4" --id rec --json >/dev/null
+montash -C "$long" clip add --asset rec --at 0 --json >/dev/null
+assert_exit 0 "素材全体を 1 本置く"
+cat > "$long/ranges.json" <<'JSON'
+[{ "name": "part2", "from": "2", "to": "f:150" }]
+JSON
+out=$(montash -C "$long" render split --range "part1=0..2" --ranges "$long/ranges.json" \
+  -o "$long/out/{name}.mp4" --preset web-preview --resolution 160x90 --preset-speed ultrafast \
+  --parallel 2 --progress none --json)
+assert_exit 0 "render split exits 0"
+assert_json "$out" '.result.count' '2' "2 区間を 2 ファイルに"
+assert_json "$out" '.result.outputs[0].name' 'part1' "--range の区間が先"
+assert_json "$out" '.result.outputs[0].duration_f' '60' "part1 は 60 フレーム"
+assert_json "$out" '.result.outputs[0].valid' 'true' "part1 はフレーム数・音声尺の検証を通る"
+assert_json "$out" '.result.outputs[1].name' 'part2' "--ranges の区間が後"
+assert_json "$out" '.result.outputs[1].duration_f' '90' "part2 は 90 フレーム"
+assert_json "$out" '.result.outputs[1].valid' 'true' "part2 はフレーム数・音声尺の検証を通る"
+assert_file_exists "$long/out/part1.mp4" "part1.mp4"
+assert_file_exists "$long/out/part2.mp4" "part2.mp4"
+out=$(montash -C "$long" render verify "$long/out/part2.mp4" --from 2 --json)
+assert_exit 0 "render verify --from で区間の出力を検証できる"
+assert_json "$out" '.result.expected_frames' '90' "区間のフレーム数と比べる"
+out=$(montash -C "$long" render verify "$long/out/part2.mp4" --json)
+assert_exit 5 "区間の出力を全尺として検証すると失敗する"
+# render --from/--to（1 区間）。dry-run の音声グラフは区間だけを切り出す
+out=$(montash -C "$long" render --from 1 --to 3.5 -o "$long/out/mid.mp4" --preset web-preview --dry-run --json)
+assert_exit 0 "render --from --to --dry-run exits 0"
+assert_json "$out" '.result.duration_f' '75' "1〜3.5 秒は 75 フレーム"
+assert_json "$out" '.result.verifiable' 'true' "区間レンダーも検証の対象"
+out=$(montash -C "$long" render split --range "x=0..1" --range "x=1..2" -o "$long/out/{name}.mp4" --dry-run --json)
+assert_exit 2 "区間名の重複は使い方の誤り"
+out=$(montash -C "$long" render split --range "a=0..1" --range "b=1..2" -o "$long/out/same.mp4" --dry-run --json)
+assert_exit 2 "{name} の無いファイル名には書けない（全区間が同じファイルになる）"
 
 section "W-12 失敗系"
 out=$(montash -C "$proj" render --preset nope -o "$proj/out/x.mp4" --dry-run --json)

@@ -296,7 +296,9 @@ async function executeRender(input: ExecuteInput): Promise<ExecuteResult> {
       signal: controller.signal,
       onProgress,
     });
-    const verified = plan.verifiable ? await verifyRender(bins, tmp, input.project, plan.resolution) : null;
+    const verified = plan.verifiable
+      ? await verifyRender(bins, tmp, input.project, plan.resolution, plan.duration_f)
+      : null;
     if (controller.signal.aborted) throw new MontashError("E_FFMPEG_CANCELLED", "render cancelled", { exitCode: 130 });
     if (input.overwrite) await rename(tmp, output);
     else {
@@ -370,11 +372,28 @@ async function audioPasses(
   dir: string,
   project: Project,
   bins: Binaries,
+  range?: RangeF,
 ): Promise<{ passes: AudioPasses; warnings: Warning[] }> {
   return prepareAudio(bins, project, {
     source: (asset) => resolveAssetPath(dir, asset.path),
     measure: !ctx.globals.dryRun,
+    ...(range ? { range } : {}),
   });
+}
+
+type RangeF = { from_f: number; to_f: number };
+
+/**
+ * `--from` / `--to` を区間に直す（`--to` は含まない）。どちらも無い、または全長と同じなら undefined
+ * （全尺のレンダーと同じグラフにする）。#77
+ */
+function parseRange(project: Project, from: unknown, to: unknown, what = ""): RangeF | undefined {
+  if (from === undefined && to === undefined) return undefined;
+  const total = timelineDurationF(project);
+  const f = from === undefined ? 0 : frameAt(project, String(from), `${what}--from`);
+  const t = to === undefined ? total : frameAt(project, String(to), `${what}--to`, true);
+  if (t <= f) throw errors.usage(`${what}--to must be after --from (got f:${f}..f:${t})`);
+  return f === 0 && t === total ? undefined : { from_f: f, to_f: t };
 }
 
 function planWarnings(plan: RenderPlan): Warning[] {
@@ -402,11 +421,14 @@ export const render = defineCommand({
   workflows: ["W-09", "W-11", "W-12"],
   options: {
     output: { type: "string", alias: "o", describe: "output path", required: true },
+    from: { type: "string", describe: "range start (default 0)", time: true },
+    to: { type: "string", describe: "range end, exclusive (default: end of timeline)", time: true },
     ...ENCODE_OPTIONS,
     last: { type: "boolean", describe: "reuse the options of the previous render (.montash/render/last.json)" },
   },
   examples: [
     { cmd: "montash render -o out/final.mp4 --preset youtube-1080p" },
+    { cmd: "montash render --from 00:19:55 --to 01:05:25 -o out/session1.mp4", note: "only a range (with audio)" },
     { cmd: "montash render -o out/reel.mp4 --preset instagram-reel --reframe center" },
     { cmd: "montash render --last -o out/v2.mp4", note: "same settings as last time" },
   ],
@@ -419,8 +441,9 @@ export const render = defineCommand({
     const output = resolve(ctx.cwd, String(args.output));
     const overwrite = Boolean(args.overwrite);
     await guardOutput(dir, project, output, overwrite);
-    const audio = await audioPasses(ctx, dir, project, bins);
-    const options = await toRenderOptions({ args, project, bins, audio: audio.passes });
+    const range = parseRange(project, rawArgs.from, rawArgs.to);
+    const audio = await audioPasses(ctx, dir, project, bins, range);
+    const options = await toRenderOptions({ args, project, bins, audio: audio.passes, ...(range ? { range } : {}) });
     const plan = await buildRenderPlan(project, dir, output, options);
     const loudnorm = describeLoudnorm(audio.passes.loudnorm, project);
     const command = commandArray(bins, plan, overwrite);
@@ -470,15 +493,23 @@ export const renderVerify = defineCommand({
   summary: "verify frame count, FPS, audio duration and stream configuration",
   workflows: ["W-09"],
   positionals: [{ name: "path", describe: "rendered MP4", required: true }],
+  options: {
+    from: { type: "string", describe: "the render was a range starting here", time: true },
+    to: { type: "string", describe: "the render was a range ending here (exclusive)", time: true },
+  },
   examples: [
     { cmd: "montash render verify ./out/my-vlog.mp4", note: "compare the file against the timeline frame count" },
+    { cmd: "montash render verify ./out/session1.mp4 --from 00:19:55 --to 01:05:25" },
   ],
   async handler(ctx, args) {
     const project = await loadProject(ctx.requireProjectDir());
+    const range = parseRange(project, args.from, args.to);
     const result = await verifyRender(
       locateBinaries({ ...ctx.globals, env: ctx.env }),
       resolve(ctx.cwd, String(args.path)),
       project,
+      undefined,
+      range ? range.to_f - range.from_f : undefined,
     );
     return { result, human: `verified ${result.actual_frames} frames with audio: ${result.output.path}` };
   },
@@ -668,6 +699,207 @@ export const renderBatch = defineCommand({
         .map(
           (o) => `${o.preset.padEnd(16)} ${o.output} (${o.resolution.width}x${o.resolution.height}, ${o.size} bytes)`,
         )
+        .join("\n"),
+    };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// montash render split（#77）
+// ---------------------------------------------------------------------------
+
+interface SplitRange {
+  name: string;
+  from: string;
+  to: string;
+}
+
+/** `--range name=from..to` を分解する */
+export function parseSplitRange(spec: string): SplitRange {
+  const m = /^([^=]+)=(.*?)\.\.(.*)$/.exec(spec.trim());
+  if (!m)
+    throw errors.usage(
+      `cannot parse --range ${JSON.stringify(spec)}`,
+      "Use --range <name>=<from>..<to>, e.g. --range session1=00:19:55..01:05:25.",
+    );
+  return { name: m[1]!.trim(), from: m[2]!.trim(), to: m[3]!.trim() };
+}
+
+/** `--ranges <file.json>`: `[{ "name": "...", "from": "...", "to": "..." }]` */
+async function readSplitRanges(path: string): Promise<SplitRange[]> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(path, "utf8"));
+  } catch (e) {
+    throw errors.usage(`cannot read --ranges ${path}: ${(e as Error).message}`);
+  }
+  if (!Array.isArray(raw)) throw errors.usage(`--ranges ${path} must be a JSON array of { "name", "from", "to" }`);
+  return raw.map((r, i) => {
+    const item = r as Record<string, unknown>;
+    if (typeof item?.name !== "string" || item.from === undefined || item.to === undefined)
+      throw errors.usage(`--ranges ${path}: entry ${i} needs "name", "from" and "to"`);
+    return { name: item.name, from: String(item.from), to: String(item.to) };
+  });
+}
+
+/** 出力パス: `-o` に `{name}` があれば置き換え、無ければディレクトリとみなして `<name><ext>` */
+function splitOutput(cwd: string, template: string, name: string, ext: string): string {
+  return resolve(
+    cwd,
+    template.includes("{name}") ? template.replaceAll("{name}", name) : join(template, `${name}${ext}`),
+  );
+}
+
+export const renderSplit = defineCommand({
+  path: "render split",
+  summary: "render several ranges of the timeline into separate files (one file per range)",
+  description:
+    "Each range is rendered like `render --from --to`: audio included, loudness measured on the range, frame count verified. " +
+    "Ranges: --range <name>=<from>..<to> (repeatable) or --ranges <file.json> ([{name, from, to}]). " +
+    "-o is a template with {name} (out/{name}.mp4) or a directory (<dir>/<name><ext>).",
+  workflows: ["W-09", "W-12"],
+  options: {
+    range: { type: "array", describe: "<name>=<from>..<to> (repeatable)" },
+    ranges: { type: "string", describe: "JSON file with [{ name, from, to }]" },
+    output: {
+      type: "string",
+      alias: "o",
+      describe: "output template with {name}, or an output directory",
+      required: true,
+    },
+    parallel: { type: "number", describe: "how many ranges to render at once", default: 1 },
+    ...ENCODE_OPTIONS,
+  },
+  examples: [
+    {
+      cmd: "montash render split --range opening=0..10:37 --range session1=19:55..1:05:25 -o out/{name}.mp4 --parallel 2",
+    },
+    { cmd: "montash render split --ranges sessions.json -o out/ --hwaccel videotoolbox --vbitrate 8M" },
+  ],
+  async handler(ctx, rawArgs) {
+    const args = rawArgs as ArgRecord;
+    const dir = ctx.requireProjectDir();
+    const project = await loadProject(dir);
+    const bins = locateBinaries({ ...ctx.globals, env: ctx.env });
+    const specs = [
+      ...(Array.isArray(args.range) ? (args.range as unknown[]).map(String) : args.range ? [String(args.range)] : [])
+        .filter((s) => s.trim() !== "")
+        .map(parseSplitRange),
+      ...(args.ranges ? await readSplitRanges(resolve(ctx.cwd, String(args.ranges))) : []),
+    ];
+    if (specs.length === 0)
+      throw errors.usage(
+        "render split needs at least one --range or --ranges",
+        "montash render split --range <name>=<from>..<to> -o out/{name}.mp4",
+      );
+    const names = new Set<string>();
+    for (const spec of specs) {
+      if (spec.name === "" || /[/\\]/.test(spec.name) || spec.name === "." || spec.name === "..")
+        throw errors.usage(`range name ${JSON.stringify(spec.name)} cannot be used as a file name`);
+      if (names.has(spec.name)) throw errors.usage(`range name ${JSON.stringify(spec.name)} is used twice`);
+      names.add(spec.name);
+    }
+    if (!args.output) throw errors.usage("missing -o <template|dir>", "montash render split ... -o out/{name}.mp4");
+    const template = String(args.output);
+    // ファイル名らしい -o（拡張子付き）に {name} が無いと、全区間が同じファイルを取り合う
+    if (!template.includes("{name}") && extname(template) !== "")
+      throw errors.usage(
+        `-o ${template} looks like a file name; render split writes one file per range`,
+        "Put {name} in the file name (-o out/{name}.mp4) or pass a directory (-o out/).",
+      );
+    const parallel = Number(args.parallel ?? 1);
+    if (!Number.isSafeInteger(parallel) || parallel < 1) throw errors.usage("--parallel must be a positive integer");
+    const overwrite = Boolean(args.overwrite);
+    const progress = String(args.progress ?? "text");
+    const table = resolvePresets(project);
+    const presetName = args.preset === undefined ? "youtube-1080p" : String(args.preset);
+    const preset = table[presetName];
+    if (!preset) throw errors.usage(`unknown render preset '${presetName}' (see \`montash render presets\`)`);
+
+    const jobs: Array<{ name: string; range: RangeF; output: string }> = [];
+    const outputs = new Set<string>();
+    for (const spec of specs) {
+      const range = parseRange(project, spec.from, spec.to, `${spec.name}: `) ?? {
+        from_f: 0,
+        to_f: timelineDurationF(project),
+      };
+      const output = splitOutput(ctx.cwd, template, spec.name, preset.ext);
+      if (outputs.has(output)) throw errors.usage(`two ranges write to the same file: ${output} (use {name} in -o)`);
+      outputs.add(output);
+      await guardOutput(dir, project, output, overwrite);
+      jobs.push({ name: spec.name, range, output });
+    }
+
+    /** 1 区間ぶんの計画（音声の事前パスは区間ごと。loudnorm も区間で測る） */
+    const planJob = async (job: (typeof jobs)[number]) => {
+      const audio = await audioPasses(ctx, dir, project, bins, job.range);
+      const options = await toRenderOptions({ args, project, bins, audio: audio.passes, range: job.range });
+      const plan = await buildRenderPlan(project, dir, job.output, options);
+      return {
+        plan,
+        loudnorm: describeLoudnorm(audio.passes.loudnorm, project),
+        command: commandArray(bins, plan, overwrite),
+        warnings: [...planWarnings(plan), ...audio.warnings].map((w) => ({
+          ...w,
+          message: `${job.name}: ${w.message}`,
+        })),
+      };
+    };
+
+    if (ctx.globals.dryRun) {
+      const planned = [];
+      for (const job of jobs) planned.push({ job, ...(await planJob(job)) });
+      return {
+        result: {
+          dry_run: true,
+          outputs: planned.map((p) => ({
+            name: p.job.name,
+            output: p.job.output,
+            from_f: p.job.range.from_f,
+            to_f: p.job.range.to_f,
+            duration_f: p.plan.duration_f,
+            command: p.command,
+          })),
+        },
+        warnings: planned.flatMap((p) => p.warnings),
+        human: planned.map((p) => `${p.job.name}: ${shellQuote(p.command)}`).join("\n"),
+      };
+    }
+
+    const results = new Map<string, Record<string, unknown>>();
+    const warnings: Warning[] = [];
+    const queue = [...jobs];
+    const worker = async () => {
+      for (;;) {
+        const job = queue.shift();
+        if (!job) return;
+        const planned = await planJob(job);
+        warnings.push(...planned.warnings);
+        const done = await executeRender({
+          ctx,
+          dir,
+          project,
+          bins,
+          output: job.output,
+          plan: planned.plan,
+          overwrite,
+          progress,
+        });
+        results.set(job.name, {
+          name: job.name,
+          from_f: job.range.from_f,
+          to_f: job.range.to_f,
+          ...renderResult(done, planned.command, planned.loudnorm),
+        });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(parallel, jobs.length) }, worker));
+    const ordered = jobs.map((j) => results.get(j.name)!);
+    return {
+      result: { count: ordered.length, outputs: ordered },
+      warnings,
+      human: ordered
+        .map((o) => `${String(o.name).padEnd(16)} ${o.path} (${o.duration_f} frames${o.valid ? "; verified" : ""})`)
         .join("\n"),
     };
   },

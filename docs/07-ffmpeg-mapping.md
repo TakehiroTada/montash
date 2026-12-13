@@ -320,6 +320,16 @@ libass 無しの環境のみ。テキストクリップごとに `drawtext=fontf
 2. パス 2: `loudnorm=...:measured_I=..:measured_TP=..:measured_LRA=..:measured_thresh=..:offset=..:linear=true` を `[Aout]` の末尾に付与。
 3. `preview build` では 1 パス（`linear=false`）または省略（`settings.preview.normalize=false`）。
 
+### 8.5 区間レンダー（`render --from/--to`、`render split`。#77）
+
+音声は区間 `[from, to)` の `AUDIO_RANGE_MARGIN_S`（10 秒）手前を原点とする**窓**で組み立て、最後に区間だけを `atrim` してからマスターゲイン・`loudnorm` を掛ける（loudnorm は区間で測る）。
+
+- 窓に 1 サンプルもかからないグループは作らない（入力も開かない）。
+- 窓の原点より前から始まるグループの先頭クリップは、窓の原点から読む（`atrim=start_sample` を進め、§2 の入力シークが効く）。速度変更・エフェクト付きのクリップ、原点がフェードイン中・フェードアウト中・次とのクロスフェードにかかるクリップは対象外で、先頭から読んで `atrim` で削る。
+- トラックフェードの位置は窓の原点を引く。原点はトラックフェードの始まりより後ろに置かない（フェードイン付きのトラックがあれば原点 0）。
+- `--simple` ダッキングの発話区間（秒）も窓の原点を引く。
+- 出力は全尺レンダーの同じ区間とサンプル単位で一致する（tests/unit/ffmpeg/range-render.test.ts）。サイドチェイン・コンプレッサの状態だけは、窓の原点より前の音を見ないぶん最初の数百 ms で差が出うる（10 秒の余白で収束させる）。
+
 ### 8a. 音声クリップのエフェクト
 
 `normalizeAudioClip` のチェーンで `volume=…dB` の直後、`afade` の前に `effects[]` を配列順で差し込む。対象は `target: "audio"` のエフェクトのみで、映像とはレジストリが別（同名でも混ざらない）。

@@ -47,7 +47,7 @@ describe("montash help", () => {
     const text = await humanOf(["render"]);
     expect(text).toContain("montash render — render the timeline");
     expect(text).toContain("Subcommands");
-    expect(text).toContain("verify, presets, batch, still, gif, audio");
+    expect(text).toContain("verify, presets, batch, split, still, gif, audio");
   });
 
   test("グループ名を渡すと配下の一覧を出す", async () => {
