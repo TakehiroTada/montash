@@ -222,6 +222,8 @@ export async function buildRenderPlan(
     const g = buildGraph(project, {
       resolution: working,
       source: (asset) => resolveAssetPath(dir, asset.path),
+      // 元の素材を読むので in 点の手前まで入力シークできる（#75）
+      seekInputs: true,
       ...(range !== undefined ? { range } : {}),
       video: wantVideo,
       audio,

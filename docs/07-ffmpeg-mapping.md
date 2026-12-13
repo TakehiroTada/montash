@@ -21,14 +21,14 @@
 
 | 状態 | ffmpeg |
 |------|--------|
-| クリップ `c`（asset A, in_f, out_f） | `-ss {sec(in_f)} -to {sec(out_f)} -i A`（`-accurate_seek` 既定。`start_time_s` が非 0 のアセットは加算して補正）。その後 §3 の `fps=` で厳密にフレーム化し、`trim=end_frame={out_f - in_f}` で長さを固定する |
+| クリップ `c`（asset A, in_f, out_f） | render（と loudnorm の測定）では、in 点の 1 秒手前 `from = in_f - ceil(fps)` まで入力シークする: `-ss {sec(from) + video.start_s - start_time_s} -i A`（`-accurate_seek` 既定）。シーク後の 0 は元の時間軸の `from` フレーム目なので、`setpts=PTS+{sec(from)}/TB, fps={num}/{den}, trim=start_pts={in_f}:end_pts={out_f}`（fps の出力はタイムベース 1/fps なので pts = フレーム番号）。音声も同様に `from_smp = start_smp - SR` まで `-ss` し、`atrim=start_sample` を `from_smp` だけ詰める。`from <= 0` のクリップ、ストリームごとの `start_s` を持たない（#75 以前に import した）アセット、プロキシを読む preview はシークせず、`setpts=PTS-STARTPTS, fps=…, trim=start_frame={in_f}:end_frame={out_f}` で先頭から読む。どちらでも出力のフレーム・サンプルは同じ（tests/unit/ffmpeg/input-seek.test.ts） |
 | `speed != 1` | 入力は `in..out` そのまま、`setpts=PTS/{speed}` → `fps=` → `trim=end_frame={duration_f}`。音声は `atempo`（0.5〜100 の範囲外は多段）または `asetrate` |
 | 画像アセット | `-loop 1 -framerate {num}/{den} -t {sec(duration_f)} -i img.png` → `trim=end_frame={duration_f}` |
 | `loop: true`（音声 BGM） | `-stream_loop -1 -i bgm.mp3` + `atrim=end_sample={smp(duration_f)}` |
 | generator color | `color=c={color}:s={W}x{H}:r={num}/{den}:d={sec(duration_f)}` → `trim=end_frame` / 音声 `anullsrc=r={SR}:cl=stereo` → `atrim=end_sample` |
 | プロキシ入力（preview） | パスを `derived.proxy.path` に置き換え。プロキシは同じ fps・`start_time=0` で生成しているので in/out は同じ |
 
-`-ss` の秒はマイクロ秒精度で、真のフレーム境界との差は 1µs 未満。続く `fps={num}/{den}` が最寄りフレームに量子化するため、出力フレーム列は決定的になる。
+`-ss` の秒はマイクロ秒精度。シーク位置は in 点より 1 秒手前なので、デコーダのプリロールや `fps=` の丸めの影響は in 点に届かず、出力フレーム列は先頭から読んだときと同じになる。
 
 ## 3. クリップ単位の正規化（映像）
 
