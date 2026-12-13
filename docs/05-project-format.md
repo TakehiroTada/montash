@@ -153,8 +153,8 @@
   "duration_s": 14.214,            // ffprobe の値（参照）
   "duration_f": 425,               // floor(duration_s * num / den) = floor(425.99)。in/out の上限に使う
   "start_time_s": 0.0,             // コンテナの start_time（非 0 なら in/out 解釈時に補正）
-  "video": { "codec": "h264", "width": 3840, "height": 2160, "fps": { "num": 30000, "den": 1001 }, "pix_fmt": "yuv420p", "has_alpha": false, "rotation": 0 },
-  "audio": { "codec": "aac", "sample_rate": 48000, "channels": 2 },
+  "video": { "codec": "h264", "width": 3840, "height": 2160, "fps": { "num": 30000, "den": 1001 }, "pix_fmt": "yuv420p", "has_alpha": false, "rotation": 0, "start_s": 0.0 },
+  "audio": { "codec": "aac", "sample_rate": 48000, "channels": 2, "start_s": 0.0 },   // start_s: ストリームの start_time。映像との差は render で補正（docs/07 §8.1）
   "container": { "format": "mov,mp4,m4a,3gp,3g2,mj2", "bit_rate": 85000000 },
   "derived": {
     "probe": { "state": "ready", "path": ".montash/cache/clip_a/probe.json" },   // ffprobe 生 JSON（ADR-14。無ければ assets show が再生成）

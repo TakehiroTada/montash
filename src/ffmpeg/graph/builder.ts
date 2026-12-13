@@ -10,6 +10,7 @@
 import { MontashError } from "../../cli/errors.ts";
 import { timelineDurationF } from "../../core/assets.ts";
 import {
+  type Asset,
   type Clip,
   clipDurationF,
   clipEndF,
@@ -294,6 +295,19 @@ function audioTransitions(project: Project): Transition[] {
   return out;
 }
 
+/**
+ * 映像の先頭フレームを基準にしたとき、音声ストリームのサンプル 0 がどれだけ前にあるか（サンプル）。
+ * 音声が映像より先に始まる素材では正、後に始まる素材では負。映像を持たない素材や、
+ * ストリームごとの start_time を記録していない（#76 以前に import した）素材では 0（#76）。
+ */
+export function streamOffsetSamples(asset: Asset, sampleRate: number): number {
+  if (asset.type !== "video") return 0;
+  const v = asset.video?.start_s;
+  const a = asset.audio?.start_s;
+  if (typeof v !== "number" || typeof a !== "number") return 0;
+  return Math.round((v - a) * sampleRate);
+}
+
 function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: TransitionIndex): AudioStream {
   const parts: AudioStream[] = [];
   let firstExtIn = 0;
@@ -303,12 +317,18 @@ function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: Tran
     const asset = ctx.asset(clip.asset);
     if (asset.type === "image") throw new MontashError("E_USAGE", `clip "${clip.id}" has no audio stream`);
     const input = ctx.addInput(["-i", ctx.opts.source(asset)]);
-    const start = ctx.samples(cut.srcIn);
+    // in/out は映像の先頭フレームを 0 とする時刻。音声の start_time が映像とずれている素材では、
+    // 同じ時刻の音声を読むために切り出し位置をそのぶん動かす（#76）
+    const offset = streamOffsetSamples(asset, ctx.sampleRate);
+    const rawStart = ctx.samples(cut.srcIn) + offset;
+    const end = ctx.samples(cut.srcOut) + offset;
+    const start = Math.max(0, rawStart);
     parts.push(
       normalizeAudioClip(ctx, {
         stream: `${input}:a:0`,
         startSample: start,
-        sourceSamples: ctx.samples(cut.srcOut) - start,
+        sourceSamples: Math.max(0, end - start),
+        leadSamples: start - rawStart,
         samples: ctx.samples(cut.frames),
         gainDb: clip.audio?.gain_db ?? 0,
         fade: clip.audio?.fade,

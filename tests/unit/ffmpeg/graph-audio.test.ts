@@ -194,3 +194,33 @@ test("audio-only graphs are built for the whole timeline", () => {
   expect(graph.mapAudio).toMatch(/^\[a\d+\]$/);
   expect(graph.totalFrames).toBe(90);
 });
+
+test("audio cut moves by the stream start-time difference of the source (#76)", () => {
+  // 音声が映像より 0.05 秒先に始まる素材: 同じ時刻の音声は 2400 サンプル先にある
+  const early = base();
+  early.assets.a = VideoAssetSchema.parse({
+    id: "a",
+    type: "video",
+    path: "a.mp4",
+    duration_f: 300,
+    video: { start_s: 0.05 },
+    audio: { start_s: 0 },
+  });
+  const g1 = graphOf(early);
+  expect(g1.filterComplex).toContain("atrim=start_sample=2400:end_sample=146400");
+  expect(g1.filterComplex).not.toContain("adelay=2400S:all=1");
+
+  // 音声が映像より 0.05 秒後に始まる素材: 先頭 2400 サンプルぶんは無音を足す
+  const late = base();
+  late.assets.a = VideoAssetSchema.parse({
+    id: "a",
+    type: "video",
+    path: "a.mp4",
+    duration_f: 300,
+    video: { start_s: 0 },
+    audio: { start_s: 0.05 },
+  });
+  const g2 = graphOf(late);
+  expect(g2.filterComplex).toContain("atrim=start_sample=0:end_sample=141600");
+  expect(g2.filterComplex).toContain("adelay=2400S:all=1");
+});

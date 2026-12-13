@@ -23,9 +23,13 @@ export interface VideoSummary {
   has_alpha: boolean;
   /** 表示回転（度、0 / 90 / 180 / 270 に正規化） */
   rotation: number;
+  /** ストリームの start_time（秒）。音声との開始時刻差を補正するのに使う（#76） */
+  start_s?: number;
 }
 
 export interface AudioSummary {
+  /** ストリームの start_time（秒）。映像との開始時刻差を補正するのに使う（#76） */
+  start_s?: number;
   codec: string;
   sample_rate: number;
   channels: number;
@@ -203,6 +207,8 @@ export function summarizeProbe(raw: unknown): ProbeSummary {
       has_alpha: pixFmtHasAlpha(pixFmt),
       rotation: readRotation(v),
     };
+    const vStart = num(v.start_time);
+    if (vStart !== undefined) summary.video.start_s = vStart;
   }
   if (a) {
     summary.audio = {
@@ -210,6 +216,8 @@ export function summarizeProbe(raw: unknown): ProbeSummary {
       sample_rate: num(a.sample_rate) ?? 0,
       channels: num(a.channels) ?? 0,
     };
+    const aStart = num(a.start_time);
+    if (aStart !== undefined) summary.audio.start_s = aStart;
   }
   return summary;
 }

@@ -27,6 +27,11 @@ export interface AudioClipSpec {
   startSample: number;
   /** 素材から読むサンプル数（速度変更前） */
   sourceSamples: number;
+  /**
+   * 切り出しの先頭に足す無音（サンプル、速度変更前）。素材の音声が映像より遅れて始まり、
+   * 映像の in 点に対応する音声がまだ無いときに使う（#76）。省略時 0
+   */
+  leadSamples?: number;
   /** タイムライン上の長さ（サンプル。速度変更後） */
   samples: number;
   gainDb: number;
@@ -80,6 +85,7 @@ export function normalizeAudioClip(ctx: GraphContext, spec: AudioClipSpec): Audi
     `aformat=sample_fmts=fltp:channel_layouts=${ctx.layout}`,
     `atrim=start_sample=${spec.startSample}:end_sample=${spec.startSample + spec.sourceSamples}`,
     "asetpts=PTS-STARTPTS",
+    ...(spec.leadSamples && spec.leadSamples > 0 ? [`adelay=${spec.leadSamples}S:all=1`] : []),
     ...speedFilters(ctx, spec.speed, spec.pitchKeep),
     `apad=whole_len=${spec.samples}`,
     `atrim=end_sample=${spec.samples}`,
