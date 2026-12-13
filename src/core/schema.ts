@@ -73,8 +73,12 @@ export const VideoStreamInfoSchema = z.looseObject({
   pix_fmt: z.string().optional(),
   has_alpha: z.boolean().optional(),
   rotation: z.number().optional(),
+  /** ストリームの start_time（秒）。音声ストリームとの差をレンダーで補正する（#76）。無ければ差 0 とみなす */
+  start_s: z.number().optional(),
 });
 export const AudioStreamInfoSchema = z.looseObject({
+  /** ストリームの start_time（秒）。映像ストリームとの差をレンダーで補正する（#76）。無ければ差 0 とみなす */
+  start_s: z.number().optional(),
   codec: z.string().optional(),
   sample_rate: posInt.optional(),
   channels: posInt.optional(),

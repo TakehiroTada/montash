@@ -294,6 +294,7 @@ libass 無しの環境のみ。テキストクリップごとに `drawtext=fontf
 
 - `atrim`/`afade`/`adelay` はすべて **サンプル指定**（`start_sample`/`end_sample`、`ss`/`ns`、`...S`）。秒指定は使わない。
 - `adelay` の負値は不可なので、`smp(start_f) + offset_smp < 0` になる場合は `atrim=start_sample={-値}` で先頭を削って `adelay=0S`。
+- **ストリームの開始時刻差**: in/out は映像の先頭フレームを 0 とする時刻なので、素材の映像と音声で `start_time` がずれている場合（`asset.video.start_s` と `asset.audio.start_s`）は、音声の切り出し位置を `smp(in_f) + round((video.start_s - audio.start_s) * SR)` に動かす（終わりも同じだけ）。動かした結果が負になる（音声が映像より後に始まる）ぶんは、切り出しの直後に `adelay={不足ぶん}S:all=1` で無音を足す。どちらかの `start_s` が無い素材（#76 以前に import したもの）は差 0 として扱う。
 
 ### 8.2 トランジション音声（`acrossfade`）
 

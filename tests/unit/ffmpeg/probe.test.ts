@@ -136,7 +136,9 @@ describe("ffmpeg/probe (real ffprobe)", () => {
     expect(summary.duration_s).not.toBeNull();
     expect(Math.abs((summary.duration_s ?? 0) - 5)).toBeLessThan(0.15);
     expect(summary.start_time_s).toBe(0);
-    expect(summary.audio).toEqual({ codec: "aac", sample_rate: 48000, channels: 2 });
+    // ストリームごとの start_time も拾う（映像と音声の開始時刻差の補正に使う。#76）
+    expect(summary.video?.start_s).toBe(0);
+    expect(summary.audio).toEqual({ codec: "aac", sample_rate: 48000, channels: 2, start_s: 0 });
     expect(summary.container.format).toContain("mp4");
     expect(summary.container.bit_rate).toBeGreaterThan(0);
     expect(durationFrames(summary.duration_s ?? 0, summary.video!.fps)).toBeGreaterThanOrEqual(150);
