@@ -7,6 +7,7 @@
 import { MontashError } from "../../cli/errors.ts";
 import type { Clip, Resolution } from "../../core/schema.ts";
 import { buildEffectFilters, type EffectBuildContext } from "../../registry/effects.ts";
+import { videoInputSeek } from "./seek.ts";
 import { type GraphContext, type Stream, unsupported } from "./types.ts";
 
 /** `tracks[].fade` / `clip.video.fade`（docs/05 §6） */
@@ -103,17 +104,29 @@ export function normalizeVideoClip(ctx: GraphContext, spec: VideoClipSpec, mode:
   if (asset.type !== "video" && asset.type !== "image")
     throw new MontashError("E_USAGE", `clip "${clip.id}" references a ${asset.type} asset on a video track`);
   const path = ctx.opts.source(asset);
+  const seek = videoInputSeek(ctx, asset, srcIn);
   const index = ctx.addInput(
-    asset.type === "image" ? ["-loop", "1", "-framerate", ctx.rate, "-i", path] : ["-i", path],
+    asset.type === "image" ? ["-loop", "1", "-framerate", ctx.rate, "-i", path] : [...(seek?.args ?? []), "-i", path],
   );
 
   const opacity = v?.opacity ?? 1;
   const alpha = mode.alpha;
-  const filters: string[] = ["setpts=PTS-STARTPTS", `fps=${ctx.rate}`];
-  // 画像は同じ 1 枚を繰り返すので長さだけを切り出す
-  filters.push(
-    asset.type === "image" ? `trim=end_frame=${srcOut - srcIn}` : `trim=start_frame=${srcIn}:end_frame=${srcOut}`,
-  );
+  const filters: string[] = [];
+  if (seek) {
+    // シーク後の 0 は元の時間軸の fromFrame フレーム目。時間軸を戻してから fps でそろえ、
+    // fps の出力（タイムベース 1/fps なので pts = フレーム番号）を pts で切り出す（graph/seek.ts）
+    filters.push(
+      `setpts=PTS+${seek.fromFrame * ctx.fps.den}/${ctx.fps.num}/TB`,
+      `fps=${ctx.rate}`,
+      `trim=start_pts=${srcIn}:end_pts=${srcOut}`,
+    );
+  } else {
+    filters.push("setpts=PTS-STARTPTS", `fps=${ctx.rate}`);
+    // 画像は同じ 1 枚を繰り返すので長さだけを切り出す
+    filters.push(
+      asset.type === "image" ? `trim=end_frame=${srcOut - srcIn}` : `trim=start_frame=${srcIn}:end_frame=${srcOut}`,
+    );
+  }
   filters.push(ctx.tb);
   if (v?.crop) filters.push(cropFilter(v.crop as never));
   if (mode.fit) {

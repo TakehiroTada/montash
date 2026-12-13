@@ -38,6 +38,7 @@ import {
   splitAudio,
 } from "./audio.ts";
 import { overlayPosition, overlayStream, type Transform } from "./overlay.ts";
+import { audioInputSeek } from "./seek.ts";
 import { textFilters } from "./text.ts";
 import {
   type ClipGroup,
@@ -316,17 +317,19 @@ function audioGroupStream(ctx: GraphContext, group: ClipGroup<Clip>, index: Tran
     if (i === 0) firstExtIn = cut.extIn;
     const asset = ctx.asset(clip.asset);
     if (asset.type === "image") throw new MontashError("E_USAGE", `clip "${clip.id}" has no audio stream`);
-    const input = ctx.addInput(["-i", ctx.opts.source(asset)]);
     // in/out は映像の先頭フレームを 0 とする時刻。音声の start_time が映像とずれている素材では、
     // 同じ時刻の音声を読むために切り出し位置をそのぶん動かす（#76）
     const offset = streamOffsetSamples(asset, ctx.sampleRate);
     const rawStart = ctx.samples(cut.srcIn) + offset;
     const end = ctx.samples(cut.srcOut) + offset;
     const start = Math.max(0, rawStart);
+    // in 点の手前まで入力シークする（#75）。シーク後のサンプル 0 は元の音声の fromSample 目
+    const seek = audioInputSeek(ctx, asset, start);
+    const input = ctx.addInput([...(seek?.args ?? []), "-i", ctx.opts.source(asset)]);
     parts.push(
       normalizeAudioClip(ctx, {
         stream: `${input}:a:0`,
-        startSample: start,
+        startSample: start - (seek?.fromSample ?? 0),
         sourceSamples: Math.max(0, end - start),
         leadSamples: start - rawStart,
         samples: ctx.samples(cut.frames),

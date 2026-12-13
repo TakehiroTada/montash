@@ -166,6 +166,8 @@ export async function prepareAudio(
   const graph = buildGraph(project, {
     resolution: project.settings.resolution,
     source: opts.source,
+    // 測定は元の素材を読む（render / preview とも resolveAssetPath を渡す）ので入力シークできる（#75）
+    seekInputs: true,
     video: false,
     ...(passes.ducking ? { ducking: passes.ducking } : {}),
   });

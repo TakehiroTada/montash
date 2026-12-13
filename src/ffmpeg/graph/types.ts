@@ -40,6 +40,11 @@ export interface GraphOptions {
   source: (asset: Asset) => string;
   /** 区間レンダー（映像のみ。音声は常にタイムライン全体） */
   range?: GraphRange;
+  /**
+   * 映像・音声の入力に `-ss` を付けて in 点の手前まで飛ばす（#75。graph/seek.ts）。
+   * `source()` が**元の素材**を返すときだけ有効にする（プロキシは開始時刻が asset の記録と違う）。既定 false
+   */
+  seekInputs?: boolean;
   /** 映像を組み立てる（既定 true） */
   video?: boolean;
   /** 音声を組み立てる（既定 true） */
