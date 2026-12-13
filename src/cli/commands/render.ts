@@ -77,6 +77,11 @@ const ENCODE_OPTIONS = {
     choices: ["full", "fast", "none"],
     default: "full",
   },
+  normalize: {
+    type: "boolean",
+    describe: "apply project.audio.normalize (loudnorm); --no-normalize skips it for this render only",
+    default: true,
+  },
 } as const;
 
 type VerifyMode = "full" | "fast" | "none";
@@ -240,6 +245,7 @@ async function toRenderOptions(input: BuildOptionsInput): Promise<RenderOptions>
     ...(fps !== undefined ? { fps } : {}),
     ...(args.twoPass ? { twoPass: true } : {}),
     ...(input.range ? { range: input.range } : {}),
+    ...(args.normalize === false ? { skipNormalize: true } : {}),
   };
 }
 
@@ -388,12 +394,35 @@ async function audioPasses(
   project: Project,
   bins: Binaries,
   range?: RangeF,
+  args: ArgRecord = {},
 ): Promise<{ passes: AudioPasses; warnings: Warning[] }> {
   return prepareAudio(bins, project, {
     source: (asset) => resolveAssetPath(dir, asset.path),
     measure: !ctx.globals.dryRun,
     ...(range ? { range } : {}),
+    // `--no-normalize`: この 1 回だけ正規化しない（project.json は変えない。#79）
+    ...(args.normalize === false ? { skipNormalize: true } : {}),
   });
+}
+
+/**
+ * 出力に掛けた音声処理の 1 行（#79）。正規化は既定で有効なので、掛けたこと・外したことを必ず見せる。
+ */
+function normalizeState(project: Project, args: ArgRecord, loudnorm: ReturnType<typeof describeLoudnorm>) {
+  if (loudnorm) return "applied" as const;
+  if (project.audio.normalize.enabled && args.normalize === false) return "skipped" as const;
+  return "off" as const;
+}
+
+function audioLine(project: Project, args: ArgRecord, loudnorm: ReturnType<typeof describeLoudnorm>): string {
+  switch (normalizeState(project, args, loudnorm)) {
+    case "applied":
+      return `audio: loudnorm I=${loudnorm!.target_i} TP=${loudnorm!.target_tp} LRA=${loudnorm!.target_lra} (${loudnorm!.passes}-pass, from project.audio.normalize; --no-normalize skips it once)`;
+    case "skipped":
+      return "audio: as recorded (loudness normalization skipped with --no-normalize)";
+    default:
+      return "audio: as recorded (no loudness normalization)";
+  }
 }
 
 type RangeF = { from_f: number; to_f: number };
@@ -463,7 +492,7 @@ export const render = defineCommand({
     const overwrite = Boolean(args.overwrite);
     await guardOutput(dir, project, output, overwrite);
     const range = parseRange(project, rawArgs.from, rawArgs.to);
-    const audio = await audioPasses(ctx, dir, project, bins, range);
+    const audio = await audioPasses(ctx, dir, project, bins, range, args);
     const options = await toRenderOptions({ args, project, bins, audio: audio.passes, ...(range ? { range } : {}) });
     const plan = await buildRenderPlan(project, dir, output, options);
     const loudnorm = describeLoudnorm(audio.passes.loudnorm, project);
@@ -476,6 +505,7 @@ export const render = defineCommand({
           dry_run: true,
           ...plan,
           loudnorm,
+          normalize: normalizeState(project, args, loudnorm),
           command,
           ...(plan.pass1_args ? { pass1_command: [bins.ffmpeg, "-y", ...plan.pass1_args] } : {}),
         },
@@ -499,9 +529,9 @@ export const render = defineCommand({
       `${JSON.stringify({ args: pickLast(args), output, duration_f: plan.duration_f, rendered_at: new Date().toISOString() }, null, 2)}\n`,
     );
     return {
-      result: renderResult(done, command, loudnorm),
+      result: { ...renderResult(done, command, loudnorm), normalize: normalizeState(project, args, loudnorm) },
       warnings,
-      human: `rendered ${output} (${plan.duration_f} frames, ${plan.resolution.width}x${plan.resolution.height}, ${plan.preset}${plan.verifiable ? "; verified" : ""})`,
+      human: `rendered ${output} (${plan.duration_f} frames, ${plan.resolution.width}x${plan.resolution.height}, ${plan.preset}${plan.verifiable ? "; verified" : ""})\n${audioLine(project, args, loudnorm)}`,
     };
   },
 });
@@ -637,6 +667,11 @@ export const renderBatch = defineCommand({
       choices: ["full", "fast", "none"],
       default: "full",
     },
+    normalize: {
+      type: "boolean",
+      describe: "apply project.audio.normalize (loudnorm); --no-normalize skips it for this render only",
+      default: true,
+    },
     "dry-run-each": { type: "boolean", describe: "only build the commands (same as --dry-run)", hidden: true },
   },
   examples: [
@@ -662,7 +697,7 @@ export const renderBatch = defineCommand({
     const table = resolvePresets(project);
     const slug = slugify(project.name);
     // 音声の事前パスはタイムライン単位なので 1 回だけ走らせ、すべてのジョブで使い回す
-    const audio = await audioPasses(ctx, dir, project, bins);
+    const audio = await audioPasses(ctx, dir, project, bins, undefined, args as ArgRecord);
     const loudnorm = describeLoudnorm(audio.passes.loudnorm, project);
 
     const jobs: Array<{ name: string; output: string; plan: RenderPlan; command: string[]; warnings: Warning[] }> = [];
@@ -735,12 +770,19 @@ export const renderBatch = defineCommand({
     await Promise.all(Array.from({ length: Math.min(parallel, jobs.length) }, worker));
     outputs.sort((a, b) => specs.findIndex((s) => s.name === a.preset) - specs.findIndex((s) => s.name === b.preset));
     return {
-      result: { dir: outDir, count: outputs.length, loudnorm, outputs },
+      result: {
+        dir: outDir,
+        count: outputs.length,
+        loudnorm,
+        normalize: normalizeState(project, args as ArgRecord, loudnorm),
+        outputs,
+      },
       warnings,
       human: outputs
         .map(
           (o) => `${o.preset.padEnd(16)} ${o.output} (${o.resolution.width}x${o.resolution.height}, ${o.size} bytes)`,
         )
+        .concat(audioLine(project, args as ArgRecord, loudnorm))
         .join("\n"),
     };
   },
@@ -874,7 +916,7 @@ export const renderSplit = defineCommand({
 
     /** 1 区間ぶんの計画（音声の事前パスは区間ごと。loudnorm も区間で測る） */
     const planJob = async (job: (typeof jobs)[number]) => {
-      const audio = await audioPasses(ctx, dir, project, bins, job.range);
+      const audio = await audioPasses(ctx, dir, project, bins, job.range, args);
       const options = await toRenderOptions({ args, project, bins, audio: audio.passes, range: job.range });
       const plan = await buildRenderPlan(project, dir, job.output, options);
       return {
@@ -909,6 +951,7 @@ export const renderSplit = defineCommand({
     }
 
     const results = new Map<string, Record<string, unknown>>();
+    let lastLoudnorm: ReturnType<typeof describeLoudnorm> = null;
     const warnings: Warning[] = [];
     const queue = [...jobs];
     const worker = async () => {
@@ -933,7 +976,9 @@ export const renderSplit = defineCommand({
           from_f: job.range.from_f,
           to_f: job.range.to_f,
           ...renderResult(done, planned.command, planned.loudnorm),
+          normalize: normalizeState(project, args, planned.loudnorm),
         });
+        lastLoudnorm = planned.loudnorm;
       }
     };
     await Promise.all(Array.from({ length: Math.min(parallel, jobs.length) }, worker));
@@ -943,6 +988,7 @@ export const renderSplit = defineCommand({
       warnings,
       human: ordered
         .map((o) => `${String(o.name).padEnd(16)} ${o.path} (${o.duration_f} frames${o.valid ? "; verified" : ""})`)
+        .concat(audioLine(project, args, lastLoudnorm))
         .join("\n"),
     };
   },
@@ -988,7 +1034,7 @@ async function runVariant(input: VariantInput): Promise<CommandResult> {
   const output = resolve(ctx.cwd, String(args.output));
   const overwrite = Boolean(args.overwrite);
   await guardOutput(dir, project, output, overwrite);
-  const audio = input.withAudio ? await audioPasses(ctx, dir, project, bins) : null;
+  const audio = input.withAudio ? await audioPasses(ctx, dir, project, bins, undefined, args) : null;
   const options = await toRenderOptions({
     args,
     project,
@@ -1020,9 +1066,14 @@ async function runVariant(input: VariantInput): Promise<CommandResult> {
     progress: String(args.progress ?? "none"),
   });
   return {
-    result: renderResult(done, command, loudnorm),
+    result: {
+      ...renderResult(done, command, loudnorm),
+      ...(audio ? { normalize: normalizeState(project, args, loudnorm) } : {}),
+    },
     warnings,
-    human: `wrote ${output} (${plan.duration_f} frame${plan.duration_f === 1 ? "" : "s"}, ${plan.preset})`,
+    human:
+      `wrote ${output} (${plan.duration_f} frame${plan.duration_f === 1 ? "" : "s"}, ${plan.preset})` +
+      (audio ? `\n${audioLine(project, args, loudnorm)}` : ""),
   };
 }
 
@@ -1094,6 +1145,11 @@ export const renderAudio = defineCommand({
     output: { type: "string", alias: "o", describe: "output .wav / .mp3 / .m4a path", required: true },
     acodec: { type: "string", describe: "override the audio encoder" },
     abitrate: { type: "string", describe: "audio bitrate (192k)" },
+    normalize: {
+      type: "boolean",
+      describe: "apply project.audio.normalize (loudnorm); --no-normalize skips it for this render only",
+      default: true,
+    },
     overwrite: { type: "boolean", describe: "replace an existing file" },
     progress: { type: "string", describe: "progress output", choices: ["text", "jsonl", "none"], default: "none" },
   },

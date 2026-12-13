@@ -780,6 +780,7 @@ montash render -o <path> [--preset <name>] [--from <t>] [--to <t>]
 - `--last`: 前回のレンダーオプションを `.montash/render/last.json` から復元。
 - 実行前に `validate` を自動実行（error があれば終了コード 5、`--skip-validate` で回避）。
 - 完了後 `render verify` を自動実行し、結果に `output: { path, size, duration, streams }` を含める。`--verify full|fast|none`（既定 full。`render split` / `render batch` も同じ）で方法を選ぶ: `fast` はデコードせずにパケットを数える（40 分の 1080p60 でも約 1 秒）、`none` は検証しない（`W_VERIFY_SKIPPED`）。#80
+- 音声の正規化（`project.audio.normalize`、`init` の既定で有効）を掛けたかどうかを必ず示す: 結果の `normalize`（`applied` / `skipped` / `off`）と `loudnorm`、人間向けの出力の `audio: loudnorm I=-14 TP=-1 LRA=11 (2-pass, …)` 行。`--no-normalize` はこの 1 回だけ正規化を外す（project.json は変えない。`render split` / `render batch` / `render audio` も同じ）。#79
 - `--from <t>` / `--to <t>`: タイムラインの `[from, to)` だけを書き出す（`--to` は含まない。省略時は 0 / 末尾）。音声も区間だけを書き出し、`loudnorm` は区間で測る。区間のフレーム数で `render verify` する。音声は区間の 10 秒手前から組み立てる（docs/07 §8.5）。
 
 ### `montash render split (--range <name>=<from>..<to>)... [--ranges <file.json>] -o <out/{name}.mp4|dir> [--parallel 1]` — W-12
