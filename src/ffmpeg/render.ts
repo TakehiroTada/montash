@@ -359,11 +359,26 @@ function resolveVideoOutput(
     if (hw.encoder) {
       codec = hw.encoder;
       // ハードウェアエンコーダは CRF を持たない: ビットレート指定に切り替える（docs/07 §9）
-      if (crf !== undefined)
+      // 警告は「利用者が --crf を明示した」か「--vbitrate が無く、プリセットの CRF を既定ビットレートへ読み替えた」ときだけ。
+      // --vbitrate を渡していれば品質はそれで決まっており、プリセット由来の CRF を捨てても利用者に伝えることは無い（#78）
+      if (opts.crf !== undefined)
         warnings.push(
           warning(
             "W_CRF_IGNORED",
             `--crf is ignored by ${hw.encoder}; using bitrate ${bitrate ?? base.bitrate ?? defaultBitrate(resolution, fps)} instead`,
+            {
+              hint:
+                bitrate === undefined
+                  ? "Pass --vbitrate to control quality, or --hwaccel none to keep CRF encoding."
+                  : "Drop --crf, or pass --hwaccel none to keep CRF encoding.",
+            },
+          ),
+        );
+      else if (crf !== undefined && bitrate === undefined)
+        warnings.push(
+          warning(
+            "W_CRF_IGNORED",
+            `the preset's CRF ${crf} does not apply to ${hw.encoder}; using bitrate ${base.bitrate ?? defaultBitrate(resolution, fps)} instead`,
             {
               hint: "Pass --vbitrate to control quality, or --hwaccel none to keep CRF encoding.",
             },
